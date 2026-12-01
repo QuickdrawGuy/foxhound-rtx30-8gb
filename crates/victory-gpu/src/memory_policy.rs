@@ -70,10 +70,12 @@ pub(crate) fn ampere_8gb(vendor: u32, name: &str, dedicated: u64) -> bool {
 }
 
 pub(crate) fn profile_enabled(detected: bool, requested: Option<&str>) -> bool {
+    // Keep the experimental fallback opt-in after a reported gameplay regression.
+    // Its individual changes have not yet been isolated on the affected hardware.
     match requested.map(str::trim) {
-        Some("0") => false,
         Some("1") => true,
-        _ => detected,
+        Some("auto") => detected,
+        _ => false,
     }
 }
 
@@ -221,9 +223,12 @@ mod tests {
         ));
         assert!(!ampere_8gb(0x1002, "GeForce RTX 3070", 8 * GIB));
         assert!(!ampere_8gb(0x10de, "NVIDIA GeForce RTX 4070", 8 * GIB));
-        assert!(profile_enabled(true, None));
+        assert!(!profile_enabled(true, None));
         assert!(!profile_enabled(true, Some("0")));
         assert!(profile_enabled(false, Some("1")));
+        assert!(profile_enabled(true, Some("auto")));
+        assert!(!profile_enabled(false, Some("auto")));
+        assert!(!profile_enabled(true, Some("invalid")));
     }
 
     #[test]
