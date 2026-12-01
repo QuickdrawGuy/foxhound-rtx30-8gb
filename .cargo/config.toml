@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# The title already requires AVX2-class hardware. XSEmu builds with --release
+# instead of the upstream packaging script, so retain its CPU target here.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
