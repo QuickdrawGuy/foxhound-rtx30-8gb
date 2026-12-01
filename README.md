@@ -7,6 +7,13 @@ It retains the upstream GPL-3.0-or-later licence and third-party notices.
 It is not an official upstream release. In-game performance and stability on
 an RTX card have not been established for these changes.
 
+The first automatic memory profile was reported to have worse FPS, stutters
+and visual/crash issues than upstream on an RTX 3070. It is now **opt-in**:
+`VICTORY_RTX30_8GB=1` forces it, and `=auto` selects it only on matching hardware.
+With neither set, the extra two-sided fallback policy stays off. The global
+allocation/accounting and weak-reference fixes remain; this is not a full
+reversion to upstream. No performance improvement is claimed for this repair.
+
 ## Add this source build to XSEmu
 
 1. In XSEmu, open **Runners → Add custom runner**.
@@ -16,14 +23,31 @@ an RTX card have not been established for these changes.
 4. On the game's details page, select this repository's custom runner under
    **Runs with**. Begin with **Console: Series S** on an 8 GiB card.
 
-The memory profile detects matching hardware automatically. The custom runner
+XSEmu pins a custom runner to the commit checked when it was added. To pick up
+this repair, open **Add custom runner** again, paste the same repository URL,
+check it and select **Build and install**. This replaces the saved source pin
+and rebuilds the existing runner while retaining its cache and title data.
+
+This runtime supplies the normal upstream launcher switches even when XSEmu
+starts `victory.exe` directly, including pipeline recording. Explicit environment
+settings take precedence; `VICTORY_RUNNER_PROFILE=0` disables these launch defaults
+for comparison. Shader-only commands default to NVIDIA's 32-lane wave size, as
+the upstream launcher does. Display, DLSS and frame generation stay explicit.
+
+The experimental memory profile requires the opt-in described above. The custom runner
 has its own cache and save-data directory; XSEmu writes the path configuration.
 Its generic custom-runner UI exposes fewer controls than its curated Foxhound
 entry or the upstream Foxhound launcher.
 
 XSEmu's generic warm-up command is `warm --jobs N <game directory>`. This fork
 accepts that form: it translates the shaders in the supplied paths, then warms
-any recorded pipelines. The existing `warm --used` and internal `warm --these`
+any recorded pipelines. A fresh cache has no pipeline descriptions: play first
+to record them, then pre-cache again. Shader counts alone do not describe a
+graphics pipeline's render targets, layout and other state. If there is nothing
+recorded, the command explains that and exits successfully. XSEmu's generic
+progress parser does not understand Foxhound's pipeline-progress lines; use
+the warm-up log to see the actual pipeline counts.
+The existing `warm --used` and internal `warm --these`
 forms still perform pipeline warm-up only. The CLI parser rejects mixing an
 internal worker request with a game path.
 
