@@ -10,6 +10,8 @@ mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
+#[cfg(windows)]
+mod runner_profile;
 mod shader;
 mod translate;
 #[cfg(windows)]
@@ -182,6 +184,13 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    // XSEmu's generic source runner does not start Foxhound's C# launcher.
+    #[cfg(windows)]
+    runner_profile::apply();
+    // Shader-only warm-up has no D3D12 device from which to learn this.
+    if let Some(wave) = std::env::var("VICTORY_HOST_WAVE").ok().and_then(|v| v.parse().ok()) {
+        victory_shader::emit::set_host_max_wave(wave);
+    }
     // Before anything uses Direct3D 12: the Agility SDK version it reads (agility.rs).
     #[cfg(windows)]
     agility::match_d3d12_core();

@@ -23,7 +23,7 @@ const SLOW_MS: f64 = 1000.0;
 
 fn folder() -> Result<PathBuf> {
     let cfg = victory_core::Config::load()?;
-    Ok(cfg.cache_subdir("shaders")?.with_file_name("pipelines"))
+    cfg.cache_subdir("pipelines")
 }
 
 pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, these: Option<String>) -> Result<()> {
@@ -37,6 +37,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
     let keys = known::keys(&dir);
+    if keys.is_empty() {
+        println!("0 pipelines recorded in {}", dir.display());
+        println!("No recorded graphics/compute pipeline descriptions are available to build. Play with this runner first, then pre-cache again; VICTORY_PIPELINE_BOOK=1 records them during gameplay.");
+        return Ok(());
+    }
     let listed = std::fs::read_to_string(&done_file).unwrap_or_default();
     let mut done: HashSet<&str> = HashSet::new();
     for line in listed.lines() {
