@@ -14,6 +14,8 @@ mod shader;
 mod translate;
 #[cfg(windows)]
 mod warm;
+#[cfg(windows)]
+mod warm_options;
 
 use std::path::PathBuf;
 
@@ -113,21 +115,8 @@ enum Command {
     /// of the translator or the driver. Goes on where it was stopped.
     #[cfg(windows)]
     Warm {
-        /// Processes at once (default: two thirds of the logical cores).
-        #[arg(long)]
-        jobs: Option<usize>,
-        /// At most this many pipelines.
-        #[arg(long)]
-        limit: Option<usize>,
-        /// Those made before too.
-        #[arg(long)]
-        again: bool,
-        /// Only the pipelines earlier runs drew with.
-        #[arg(long)]
-        used: bool,
-        /// (What the processes it starts are given.)
-        #[arg(long, hide = true)]
-        these: Option<String>,
+        #[command(flatten)]
+        options: warm_options::WarmOptions,
     },
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
@@ -243,7 +232,12 @@ fn main() -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { jobs, limit, again, used, these } => warm::run(jobs, limit, again, used, these),
+        Command::Warm { options } => {
+            if !options.paths.is_empty() {
+                translate::precompile(options.paths, options.jobs)?;
+            }
+            warm::run(options.jobs, options.limit, options.again, options.used, options.these)
+        }
         Command::Run {
             exe,
             unimplemented,
