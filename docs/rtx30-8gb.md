@@ -5,6 +5,12 @@ This is an experimental source change. No RTX hardware performance result
 is claimed by this document; in-game correctness and frame-time comparisons
 must be run on Windows with the target card.
 
+The initial automatic profile was reported to regress RTX 3070 gameplay
+(lower FPS, stalls and visual/crash issues versus upstream). Its fallback
+policy is now opt-in through `VICTORY_RTX30_8GB=1`, or `=auto` for matching
+hardware only. The individual causes have not been measured. This change
+does not establish improved FPS or fully revert the global fixes below.
+
 ## The memory model
 
 Foxhound already bridges console memory to a PC with separate RAM and
@@ -69,7 +75,7 @@ user-supplied Streamline SDK is configured; otherwise leave DLSS off.
 Keep the Windows page file enabled and use 32 GiB or more of system RAM;
 the extra fallback mirrors and snapshots still require Windows commit.
 
-The profile selects itself on matching hardware. The run log states
+The experimental profile requires an explicit opt-in. When enabled, the run log states
 `8 GiB RTX 30 memory profile` and reports `split-memory mirrors`, with
 local and system bytes of GPU-visible mirrors separately. CPU staging and
 submission snapshots still consume additional system memory. Advanced overrides:
@@ -80,8 +86,9 @@ In the launcher's **Further switches** box, enter these without the
 
 | Setting | Effect |
 |---|---|
-| `VICTORY_RTX30_8GB=0` | Disable the automatic profile for comparison |
+| `VICTORY_RTX30_8GB=0` | Keep the experimental profile disabled (the default) |
 | `VICTORY_RTX30_8GB=1` | Force the profile on a hardware adapter |
+| `VICTORY_RTX30_8GB=auto` | Opt in only when the active adapter matches the 8 GiB RTX 30 detector |
 | `VICTORY_CARD_WINDOWS_MB` | Override the window cache size |
 | `VICTORY_WINDOW_KB` | Override the sized-window grid |
 | `VICTORY_CARD_ALL=0`, `VICTORY_WINDOWS_OWN=0` | Restore one-sided fallback mirrors; use only to investigate a regression |
@@ -145,6 +152,33 @@ the launcher used Mono C# 6.12.0.199. No Windows GUI, D3D12 game run or RTX
 benchmark was executed. The full native Linux workspace test suite is
 blocked by existing Windows-only modules; it is not counted as a pass.
 The 14 portable tests were built directly from the production module files.
+
+## Source-runner regression repair
+
+XSEmu's generic importer starts the executable directly and supplies paths,
+but does not supply the upstream C# launcher's runtime switch table. The
+executable now fills in that table at startup, preserving explicit settings,
+and applies the NVIDIA shader-wave setting before shader-only translation.
+This includes `VICTORY_PIPELINE_BOOK=1`: encountered pipeline descriptions
+are recorded in the custom runner's own cache for a later `warm` invocation.
+`VICTORY_RUNNER_PROFILE=0` leaves the launch defaults unset for comparison.
+
+Shader translation is separate from pipeline creation. Without recorded
+pipeline state, a successful shader scan does not build graphics pipelines.
+Warm-up now creates its pipeline directory even on a fresh cache and explains
+the empty-recording case. XSEmu's generic importer still uses a different
+line parser, so its progress display does not represent the pipeline phase;
+the warm-up log contains the actual pipeline counts. A real run and subsequent
+warm-up on Windows are still required to verify the complete path.
+
+Repair checks on 2026-12-01: all 4 production launch-default tests and all 9
+memory-policy tests passed natively. The tests check parity with the upstream
+launcher, preservation of explicit overrides, pipeline recording and the new
+opt-in policy. The full Windows workspace passed Clippy with default and all
+features (`--all-targets`, `--locked`, `-D warnings`), and the Windows x64
+release runtime linked successfully. The staged six-file asset-policy and
+whitespace checks also passed. These checks do not demonstrate a gameplay
+performance or stability improvement on the reported RTX 3070.
 
 The architecture and budget rules follow Microsoft's
 [D3D12 resource heap model](https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html)
