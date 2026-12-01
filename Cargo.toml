@@ -73,6 +73,10 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
+# XSEmu custom runners use --release. Keep that build optimized as one unit,
+# matching the dist settings used for the original experimental executable.
+lto = "fat"
+codegen-units = 1
 
 # The development build: release code generation plus the `diagnostics`
 # feature (`cargo build --profile diag -p victory --features diagnostics`),

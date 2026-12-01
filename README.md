@@ -1,3 +1,53 @@
+# Foxhound RTX30 8GB (experimental)
+
+This fork contains the 8 GiB GeForce RTX 30 memory changes based on
+[`readmet3xt-lab/foxhound`](https://github.com/readmet3xt-lab/foxhound)
+commit `297f58aee64f5141e6601909702ffeaf264565fc`.
+It retains the upstream GPL-3.0-or-later licence and third-party notices.
+It is not an official upstream release. In-game performance and stability on
+an RTX card have not been established for these changes.
+
+## Add this source build to XSEmu
+
+1. In XSEmu, open **Runners → Add custom runner**.
+2. Paste the public GitHub URL of this repository and select **Check repository**.
+3. Select **Build and install**. XSEmu builds `victory.exe` locally with the locked
+   Cargo dependencies, Git, Rust and the Windows C++ build tools.
+4. On the game's details page, select this repository's custom runner under
+   **Runs with**. Begin with **Console: Series S** on an 8 GiB card.
+
+The memory profile detects matching hardware automatically. The custom runner
+has its own cache and save-data directory; XSEmu writes the path configuration.
+Its generic custom-runner UI exposes fewer controls than its curated Foxhound
+entry or the upstream Foxhound launcher.
+
+XSEmu's generic warm-up command is `warm --jobs N <game directory>`. This fork
+accepts that form: it translates the shaders in the supplied paths, then warms
+any recorded pipelines. The existing `warm --used` and internal `warm --these`
+forms still perform pipeline warm-up only. The CLI parser rejects mixing an
+internal worker request with a game path.
+
+XSEmu uses `cargo build --release`; the release profile here uses fat LTO and
+one codegen unit, and the Windows target retains `x86-64-v3` as the upstream
+packaging script does. Compilation can take several minutes. This is an AVX2
+class CPU target, not an instruction set supplied by the GPU.
+
+The 8 GiB memory changes include bounded window mirrors, separate local and
+system-memory accounting, allocation headroom checks, eligible texture fallback
+to system RAM, weak descriptor-sweep references and preserved GPU writeback.
+See [the memory-change notes](docs/rtx30-8gb.md) for details and limits.
+Full demand paging and live memory migration are not implemented.
+
+The original memory patch was source tree
+`bc46a7466ab94ced3f4fbd538a9441ddf3e855c0`, built locally as commit
+`5ba420bcc552a53d6c56da7716255d7bcc9d71df`. The custom-runner CLI and source-build
+settings are additional changes. No game files, saves, keys or Streamline
+binaries are included.
+
+---
+
+The upstream README follows.
+
 # foxhound
 
 A fork of an open-source compatibility layer (see *Credits*) that runs an Xbox Series title
