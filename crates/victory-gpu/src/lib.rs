@@ -89,6 +89,8 @@ pub mod signature;
 #[cfg(windows)]
 pub mod streamline;
 mod switch;
+mod memory_policy;
+mod coherence;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod ab;
 #[cfg(windows)]

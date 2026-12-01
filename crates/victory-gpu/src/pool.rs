@@ -914,6 +914,9 @@ unsafe fn texture_in_with(
         if !grow {
             return None;
         }
+        if !pc && crate::host::made_host().is_some_and(|host| !host.local_growth(block_size)) {
+            return None;
+        }
         if pc && crate::residency::upload_refused() {
             return None;
         }

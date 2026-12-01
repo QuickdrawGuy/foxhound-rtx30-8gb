@@ -60,6 +60,8 @@ pub(crate) struct Host {
     /// Whether that adapter is a software one (WARP or the basic render
     /// driver), which may advertise a feature it does not enforce.
     pub(crate) software: bool,
+    /// Conservative split-memory defaults for 8 GiB GeForce Ampere boards.
+    pub(crate) compact_memory: bool,
     /// 1-descriptor shader-visible fallback heaps bound when a command list
     /// omits a view or sampler heap while using directly-indexed root signatures.
     fallback_view: OnceLock<Option<ID3D12DescriptorHeap>>,
@@ -985,9 +987,13 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
 static HOST: OnceLock<Option<Host>> = OnceLock::new();
 
 /// The host GPU if it is made already.
-#[cfg(feature = "diagnostics")]
 pub(crate) fn made_host() -> Option<&'static Host> {
     HOST.get()?.as_ref()
+}
+
+/// Does not initialise the device (safe on allocation/setup paths).
+pub(crate) fn compact_memory() -> bool {
+    made_host().is_some_and(|h| h.compact_memory)
 }
 
 /// The host GPU, created on first use; `None` without one (a run then
@@ -1191,6 +1197,16 @@ fn create() -> windows::core::Result<Host> {
         let adapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
             .and_then(|factory| factory.EnumAdapterByLuid::<IDXGIAdapter3>(device.GetAdapterLuid()))
             .ok();
+        let compact_detected = !software && adapter.as_ref().and_then(|a| a.GetDesc1().ok()).is_some_and(|d| {
+            let n = d.Description.iter().position(|&c| c == 0).unwrap_or(d.Description.len());
+            crate::memory_policy::ampere_8gb(d.VendorId, &String::from_utf16_lossy(&d.Description[..n]), d.DedicatedVideoMemory as u64)
+        });
+        let compact_memory = !software && crate::memory_policy::profile_enabled(
+            compact_detected, std::env::var("VICTORY_RTX30_8GB").ok().as_deref(),
+        );
+        if compact_memory {
+            tracing::info!("8 GiB RTX 30 memory profile: bounded local caches, coherent submission copies and GPU readback (VICTORY_RTX30_8GB=0 disables)");
+        }
         tracing::info!(software, "host D3D12 device ready");
         Ok(Host {
             device,
@@ -1208,6 +1224,7 @@ fn create() -> windows::core::Result<Host> {
             presenter: Mutex::new(None),
             adapter,
             software,
+            compact_memory,
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
             relay_copying: OnceLock::new(),
@@ -11904,6 +11921,14 @@ impl Host {
         // (`VICTORY_VRAM_BUDGET_MB`: no more than that is taken as the budget)
         let budget = vram_budget_cap().map_or(own.Budget, |cap| own.Budget.min(cap));
         Some([budget, own.CurrentUsage, shared.Budget, shared.CurrentUsage])
+    }
+
+    /// Gate new local heap growth, rather than charging a texture only for
+    /// its used texels. A recycled pool hole needs no new resident memory.
+    pub(crate) fn local_growth(&self, bytes: u64) -> bool {
+        self.video_memory().is_none_or(|[budget, used, ..]| {
+            crate::memory_policy::LocalBudget { budget, used }.permits_growth(bytes)
+        })
     }
 
     /// Both of the system's memory groups for this process, in bytes: for

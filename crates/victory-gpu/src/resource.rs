@@ -1864,7 +1864,7 @@ pub(crate) fn host_made<'a>(
     Some(unsafe { &*std::ptr::from_ref(&host.texture) })
 }
 
-/// Unconditional host-texture floor for a given local VRAM budget (`None` when
+/// Preferred host-texture floor for a given local VRAM budget (`None` when
 /// the adapter does not report one): up to 2 GiB, capped at a quarter of the
 /// reported budget so 4–6 GiB cards do not bypass the budget check early.
 #[cfg(any(windows, test))]
@@ -1877,11 +1877,12 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
 }
 
 /// Whether more host copies of textures the title fills may be made for
-/// shaders that pick textures by index (`draw.rs` `heap_textures`): always
-/// up to [`texture_floor_bytes`] bytes of them, beyond that while the card's
+/// shaders that pick textures by index (`draw.rs` `heap_textures`): prefer
+/// up to [`texture_floor_bytes`] bytes of them while preserving headroom
+/// and reservations, beyond that while the card's
 /// memory in use by this process is under nine tenths of the budget the system
 /// gives it ([`room_percent`] says another share; `VICTORY_TEXTURE_BUDGET_MB`
-/// sets a limit on those copies' bytes instead). Past the budget the system moves the card's memory into the PC's,
+/// sets an additional limit on those copies' bytes). Past the budget the system moves the card's memory into the PC's,
 /// which ended runs 20 and 24.
 #[cfg(windows)]
 pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
@@ -1890,26 +1891,29 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
     static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     let limit = *LIMIT.get_or_init(|| {
         let mb = std::env::var("VICTORY_TEXTURE_BUDGET_MB").ok()?;
-        mb.trim().parse::<u64>().ok().map(|mb| mb << 20)
+        mb.trim().parse::<u64>().ok().map(|mb| mb.saturating_mul(1 << 20))
     });
     // (With the tiles of the copies made level by level, whose own bytes
     // count as none: `crate::tiles`.)
-    let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
-    if let Some(limit) = limit {
-        return filled < limit;
-    }
+    let filled = KINDS[1].load(Relaxed).saturating_add(crate::tiles::given_total());
     let floor = texture_floor_bytes(memory.map(|[budget, ..]| budget));
-    if filled < floor {
-        return true;
-    }
+    let real_margin = crate::toggled!("VICTORY_ROOM_REAL");
+    let admitted = crate::memory_policy::TextureAdmission {
+        filled,
+        limit,
+        floor,
+        local: memory.map(|[budget, used, ..]| crate::memory_policy::LocalBudget { budget, used }),
+        free_in_pool: crate::pool::texture_room(),
+        reserved: crate::shadow::card_room_kept().saturating_add(targets_room_kept()),
+        line: memory.map_or(WITHOUT_BUDGET, |[budget, ..]| room_line(budget)),
+        real_margin,
+    }.permits();
     match memory {
         // What is kept for card copies of title buffers not made yet
         // (`crate::shadow::card_room_kept`) and for the render targets a
         // world makes in its first frame ([`targets_room_kept`]) counts as
         // used.
         Some([budget, used, ..]) => {
-            let credited = used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept() + targets_room_kept()
-                < room_line(budget);
             // The card's memory in use as the system counts it, with what
             // lies free in texture blocks (`VICTORY_ROOM_REAL`, on by default;
             // `=0` as before). The room above takes that free space for room,
@@ -1923,33 +1927,25 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
             // foxhound #27 and #29 end in device hangs and "out of VRAM" with
             // the card 99-100 % of its budget and "room" still said. On the
             // bench (RTX 4070 SUPER, 12 GB) frame times stayed as they were.
-            if credited && used + REAL_MARGIN > budget {
+            if !admitted && !(crate::memory_policy::LocalBudget { budget, used }).permits_growth(0) {
                 let n = ROOM_REAL[0].fetch_add(1, Relaxed) + 1;
-                let on = crate::toggled!("VICTORY_ROOM_REAL");
                 if n == 1 || n.is_multiple_of(20_000) {
                     tracing::info!(
                         times = n,
                         in_use_mb = used >> 20,
                         budget_mb = budget >> 20,
                         free_in_blocks_mb = crate::pool::texture_room() >> 20,
-                        refused = on,
+                        refused = real_margin,
                         "room for textures by what lies free in texture blocks alone: the card's memory in use is at its budget (VICTORY_ROOM_REAL, on unless =0, says no room then)"
                     );
                 }
-                if on {
-                    return false;
-                }
             }
-            credited
+            admitted
         }
-        None => filled < WITHOUT_BUDGET,
+        None => admitted,
     }
 }
 
-/// How near its budget the card's memory in use may come before
-/// `VICTORY_ROOM_REAL` says there is no room ([`room`]).
-#[cfg(windows)]
-const REAL_MARGIN: u64 = 256 << 20;
 /// Since the start: askings of [`room`] that found room by the free space in
 /// texture blocks alone, with the card's memory in use at its budget.
 #[cfg(windows)]
@@ -3029,20 +3025,8 @@ fn host_texture_as(
     });
     // In the PC's memory ([`in_pc`]): a texture the title fills that only
     // shaders read, with no memory given level by level.
-    let pc = IN_PC.get() && !reserved && fills(desc) && clear_value.is_none() && d.flags & PC_FLAGS == 0;
-    let heap = if pc {
-        D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_CUSTOM,
-            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE,
-            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
-            ..Default::default()
-        }
-    } else {
-        D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_DEFAULT,
-            ..Default::default()
-        }
-    };
+    let spillable = !reserved && fills(desc) && clear_value.is_none() && d.flags & PC_FLAGS == 0;
+    let mut pc = IN_PC.get() && spillable;
     // A texture the title fills, whose every subresource is uploaded before
     // anything reads it: cut from a block (what the piece held before shows
     // in no texel).
@@ -3100,6 +3084,31 @@ fn host_texture_as(
             )
         }
     } else {
+        // The pool may have needed a whole block where a dedicated texture
+        // still fits. Check its actual allocation size before that fallback;
+        // otherwise a refused pooled allocation immediately bypasses its
+        // budget through CreateCommittedResource. Required GPU render targets
+        // retain their existing path: they cannot be silently discarded.
+        if !pc && spillable {
+            // SAFETY: the same validated description passed to creation below.
+            let bytes = unsafe { host.device.GetResourceAllocationInfo(0, &[*(&raw const d).cast::<D3D12_RESOURCE_DESC>()]) }.SizeInBytes;
+            if !host.local_growth(bytes) {
+                if !pc_room(host.video_memory()) {
+                    return None;
+                }
+                pc = true;
+            }
+        }
+        let heap = if pc {
+            D3D12_HEAP_PROPERTIES {
+                Type: D3D12_HEAP_TYPE_CUSTOM,
+                CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_NOT_AVAILABLE,
+                MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+                ..Default::default()
+            }
+        } else {
+            D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() }
+        };
         // SAFETY: the description has the host layout (checked size, same
         // fields); the out pointer is ours.
         unsafe {

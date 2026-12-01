@@ -758,10 +758,12 @@ impl<T> Default for HeapRanges<T> {
 }
 
 /// Descriptor-derived references belong to the heap that produced them.
+/// Remember them weakly: a heap no longer swept must not pin every old
+/// window and its RAM/VRAM mirrors (as in VIctory-Turing 26a5c2cb).
 #[derive(Default)]
 pub(crate) struct BufferSweep {
     passes: u64,
-    ranges: HeapRanges<std::sync::Arc<crate::shadow::Shadow>>,
+    ranges: HeapRanges<std::sync::Weak<crate::shadow::Shadow>>,
     // Last refresh frame and covered interval for throttled, unwatched copies.
     unwatched: std::collections::HashMap<u64, (u64, u64, u64)>,
     last_spans: usize,
@@ -1313,7 +1315,7 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
             if written {
                 unordered.push(range.clone());
             }
-            range
+            (std::sync::Arc::downgrade(&range.0), range.1, range.2)
         });
         ranges.set(index, range);
     }
@@ -1327,8 +1329,9 @@ fn heap_buffer_pass(heap: &crate::descriptor::Heap, host: &crate::descriptor::ho
         std::collections::HashMap::with_capacity_and_hasher(*last_spans, Default::default());
     let mut views = 0u32;
     for (shadow, from, to) in ranges.ranges() {
+        let Some(shadow) = shadow.upgrade() else { continue };
         views += 1;
-        let key = std::sync::Arc::as_ptr(shadow) as usize;
+        let key = std::sync::Arc::as_ptr(&shadow) as usize;
         let span = spans.entry(key).or_insert_with(|| (shadow.clone(), *from, *to));
         span.1 = span.1.min(*from);
         span.2 = span.2.max(*to);
