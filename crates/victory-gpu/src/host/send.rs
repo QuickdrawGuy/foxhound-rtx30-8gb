@@ -56,6 +56,12 @@ pub(crate) fn goes_as_words(at: usize, len: usize) -> bool {
 /// byte, that byte is as it was before the flight. The landing rests on the
 /// same ([`crate::shadow::exact_back`]).
 pub(crate) fn words_under() -> bool {
+    // Preserve disjoint CPU/GPU byte writes to the same dword on the
+    // coherent split-memory path. Aligned whole-dword changes still use
+    // the scatter fast path.
+    if compact_memory() {
+        return false;
+    }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| own() && std::env::var_os("VICTORY_UNDER_WORDS").is_none_or(|v| v != "0"))
 }
