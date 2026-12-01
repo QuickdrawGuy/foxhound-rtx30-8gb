@@ -1,0 +1,151 @@
+# 8 GiB GeForce RTX 30 memory changes
+
+Based on foxhound `297f58aee64f5141e6601909702ffeaf264565fc`.
+This is an experimental source change. No RTX hardware performance result
+is claimed by this document; in-game correctness and frame-time comparisons
+must be run on Windows with the target card.
+
+## The memory model
+
+Foxhound already bridges console memory to a PC with separate RAM and
+VRAM. `xmem` owns console address mappings; `shadow` tracks host
+buffer copies; `watch` tracks CPU writes; the submission queue orders
+uploads, shader work and readback. Textures have a separate detiling and
+upload path. Mapping the console's entire address space into 8 GiB of VRAM
+would not implement that model correctly.
+
+These changes retain that design and address its small-card policy and
+coherency gaps:
+
+- An 8 GiB GeForce RTX 30 board is identified from the adapter actually
+  used by D3D12, using its vendor, name and dedicated memory. A software
+  adapter never selects the profile. WDDM's smaller *budget* is used for
+  allocation decisions, rather than treating an 8 GiB board as though it
+  had an 8 GiB application budget.
+- Frequently read windows receive a VRAM cache of 7% of that budget,
+  capped at 512 MiB (501 MiB at a 7 GiB budget). Sized window requests use
+  a 256 KiB grid instead of allocating a 4 MiB copy for a small range.
+  Unsized views retain their existing 4 MiB coverage.
+- Eligible buffer and window mirrors have separate CPU and GPU-visible sides.
+  When local cache room is exhausted, the GPU-visible side can be in
+  system RAM while retaining the existing submission snapshot, upload,
+  hashing and readback ordering. Those fallback bytes no longer consume
+  the local-cache allowance. Local reservations are atomic and released
+  with the owning copy. The address-based mirror cache also releases its
+  reservations on allocation failure and destruction; previously its
+  cumulative counter could permanently exclude local allocations.
+- The profile retains GPU-to-CPU writeback even for write-combined title
+  memory. CPU cache properties do not prove that the CPU or another
+  alias will never read a shader's result. Merges under pending shader
+  writes preserve changed bytes rather than overwriting an entire dword.
+- A cached descriptor sweep holds weak references, so an inactive heap's
+  old sweep does not keep otherwise-unused RAM/VRAM mirrors alive. This
+  follows the weak-reference fix in VIctory-Turing `26a5c2cb`.
+- Texture caps and startup floors no longer bypass the current VRAM
+  budget and reservations. A new pooled texture heap is checked for the
+  entire block size, not just the texture's texels. A dedicated texture
+  fallback also checks its allocation size. Read-only streamed textures
+  can fall back to the existing system-memory path when local growth
+  would consume the last 256 MiB. Reusing an existing pool hole adds no
+  resident bytes and remains possible.
+
+Required render targets are not silently dropped to enforce this policy.
+This is not a complete demand-paging or live-migration implementation:
+data needed by the game still requires enough system RAM and Windows
+commit, and another application's VRAM use can change the budget.
+
+## Use and comparison
+
+Build with the normal Windows toolchain:
+
+```powershell
+.\scripts\build-launcher.ps1 -Package
+```
+
+Start `target\foxhound-windows-x64\Foxhound.exe`. For an 8 GiB card,
+begin with the launcher's Recommended settings: Series S / 1080p class,
+30 fps and frame generation off. DLSS Performance is selected when the
+user-supplied Streamline SDK is configured; otherwise leave DLSS off.
+Keep the Windows page file enabled and use 32 GiB or more of system RAM;
+the extra fallback mirrors and snapshots still require Windows commit.
+
+The profile selects itself on matching hardware. The run log states
+`8 GiB RTX 30 memory profile` and reports `split-memory mirrors`, with
+local and system bytes of GPU-visible mirrors separately. CPU staging and
+submission snapshots still consume additional system memory. Advanced overrides:
+
+In the launcher's **Further switches** box, enter these without the
+`VICTORY_` prefix, for example `RTX30_8GB=0`. The launcher clears inherited
+`VICTORY_` environment variables before supplying its own settings.
+
+| Setting | Effect |
+|---|---|
+| `VICTORY_RTX30_8GB=0` | Disable the automatic profile for comparison |
+| `VICTORY_RTX30_8GB=1` | Force the profile on a hardware adapter |
+| `VICTORY_CARD_WINDOWS_MB` | Override the window cache size |
+| `VICTORY_WINDOW_KB` | Override the sized-window grid |
+| `VICTORY_CARD_ALL=0`, `VICTORY_WINDOWS_OWN=0` | Restore one-sided fallback mirrors; use only to investigate a regression |
+
+The profile keeps readback and byte-preserving merges on even if an old
+launcher supplies `VICTORY_WC_NO_BACK=1` or `VICTORY_UNDER_WORDS=1`.
+The global texture-admission and weak-reference fixes remain active when
+the profile is disabled. To compare the entire patch, build the base commit
+separately.
+
+Compare the same save, camera path, settings and warm cache on the same
+driver. Record median and p95/p99 frame time, local and shared DXGI usage,
+system commit, texture faults and missing or flickering objects. Include
+world loading and at least a 15-minute drive; first-start compilation is
+not a steady-state performance measure. An improvement is not established
+until those runs show it without visual or simulation regressions.
+
+## Validation
+
+The portable memory-policy tests exercise budget shrinkage, floor/cap
+bypasses, actual growth size, overflow, concurrent reservations and GPU
+identification. The production relay merge and outstanding-flight tracking
+are extracted unchanged into `coherence.rs`, allowing their byte-wise and
+overlapping-submission tests to run without D3D12. Windows checks must also
+compile the full workspace, including diagnostics and tests.
+
+The normal checks are:
+
+```powershell
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+Checks completed for this change on 2026-12-01:
+
+- 14 portable policy/coherence regression tests passed (9 + 5).
+- 255 existing shader, format and pipeline tests passed; 7 optional tests
+  were ignored by their existing annotations.
+- The complete Windows workspace, including test targets, passed Clippy
+  with `-D warnings`, both with default features and with all features.
+- The Windows x64 `dist` runtime linked successfully with LTO and
+  `x86-64-v3`. The unchanged C# launcher compiled as an x64 WinForms app.
+- `git diff --check` and the repository's staged asset-policy check passed.
+
+Additional checks for the XSEmu custom-runner source build:
+
+- All 6 CLI parser tests passed against the production `WarmOptions` module,
+  including a game path containing spaces, existing pipeline-only options,
+  and rejection of a game path in an internal worker request.
+- A native harness using XSEmu v0.2.5's actual `CustomRunner`, `Runner` and
+  `Paths` code passed 17 source-layout, command and configuration checks.
+  This validates the importer contract; it does not run XSEmu's GUI or a game.
+- The full Windows workspace passed Clippy again with default and all features,
+  including test targets and `-D warnings`.
+- The Windows x64 runtime linked successfully with the `release` profile that
+  XSEmu uses, with fat LTO, one codegen unit and `x86-64-v3` enabled.
+
+Windows code was cross-compiled using Rust 1.98.1 and Clang/LLD 22.1.8;
+the launcher used Mono C# 6.12.0.199. No Windows GUI, D3D12 game run or RTX
+benchmark was executed. The full native Linux workspace test suite is
+blocked by existing Windows-only modules; it is not counted as a pass.
+The 14 portable tests were built directly from the production module files.
+
+The architecture and budget rules follow Microsoft's
+[D3D12 resource heap model](https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html)
+and [DXGI memory budget contract](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info).
