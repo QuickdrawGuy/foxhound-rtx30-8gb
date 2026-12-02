@@ -62,6 +62,40 @@ to system RAM, weak descriptor-sweep references and preserved GPU writeback.
 See [the memory-change notes](docs/rtx30-8gb.md) for details and limits.
 Full demand paging and live memory migration are not implemented.
 
+## Automatic diagnostic logs
+
+Gameplay (`run`), pre-cache (`warm`) and shader-only commands write a new log
+automatically under **`<runner folder>\data\logs`**. In XSEmu, **Open program
+folder**, go up one folder from `bin`, then open `data\logs`.
+The default location for this repository is:
+
+```text
+%LOCALAPPDATA%\XSEmu\runners\custom-1f316b253a559a653ce7\data\logs
+```
+
+Files are named `foxhound-run-<time>-<pid>.log`,
+`foxhound-warm-<time>-<pid>.log`, and similarly for `shaders` or `translate`.
+The time in the filename is Unix milliseconds; sort by modified time to find
+the newest gameplay and pre-cache pair. The newest 20 session files are kept.
+The existing per-title `crashes.log` is separate and is not removed by this
+retention rule. If the runner/data folder was moved or overridden, the first
+console line gives the actual log path.
+
+These files contain INFO/WARN/ERROR engine diagnostics even when the console
+is set to warnings only, plus startup settings, resolved cache/data paths,
+recording-file sizes at start/end, shader/pipeline warm-up counts and filters,
+worker failures and bounded stderr tails, returned errors and Rust panics.
+Gameplay also enables the existing five-second frame-pacing diagnostic unless
+`VICTORY_TIMER_LOG` was explicitly set. Internal pipeline workers share their
+parent's diagnostics instead of creating hundreds of session files.
+XSEmu's stdout progress protocol is retained. Log files do not contain shader
+or game-file dumps, and nothing is uploaded automatically.
+
+For the unresolved zero-pipeline case, send the newest `foxhound-run-*.log`
+and the `foxhound-warm-*.log` immediately after that run. The counts distinguish
+zero recorded descriptions, zero work after cache/filter checks and worker
+failures. This instrumentation does not establish the cause or fix it yet.
+
 The original memory patch was source tree
 `bc46a7466ab94ced3f4fbd538a9441ddf3e855c0`, built locally as commit
 `5ba420bcc552a53d6c56da7716255d7bcc9d71df`. The custom-runner CLI and source-build
