@@ -31,8 +31,8 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 const BLOCK: u64 = 64 << 20;
 
 /// Bytes of a texture block in the card's memory: `VICTORY_TEXTURE_BLOCK_MB`
-/// (a power of two from 8 to 256; 16 on a detected 8 GiB Ampere adapter,
-/// otherwise 64, [`BLOCK`], unless given).
+/// (a power of two from 8 to 256; 64 by default, or 16 with the opt-in
+/// 8 GiB Ampere FPS experiment, unless explicitly given).
 ///
 /// A block goes back to the card only when no texture is left in it. In 20
 /// minutes of play (2026-11-28, RTX 4070 SUPER, budget 11,013 MB) 1.1 to 1.9
@@ -50,7 +50,7 @@ fn texture_block() -> u64 {
 }
 
 /// Whether a piece is cut from the fullest block it fits in, not the first
-/// (`VICTORY_POOL_PACK=1`; automatic for GPU texture pools on 8 GiB Ampere):
+/// (`VICTORY_POOL_PACK=1`, or the opt-in 8 GiB Ampere FPS experiment):
 /// the emptiest blocks are left to drain, so they can go back whole.
 fn pack(gpu_textures: bool) -> bool {
     static EXPLICIT: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
