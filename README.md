@@ -39,17 +39,29 @@ has its own cache and save-data directory; XSEmu writes the path configuration.
 Its generic custom-runner UI exposes fewer controls than its curated Foxhound
 entry or the upstream Foxhound launcher.
 
-XSEmu's generic warm-up command is `warm --jobs N <game directory>`. This fork
-accepts that form: it translates the shaders in the supplied paths, then warms
-any recorded pipelines. A fresh cache has no pipeline descriptions: play first
-to record them, then pre-cache again. Shader counts alone do not describe a
-graphics pipeline's render targets, layout and other state. If there is nothing
-recorded, the command explains that and exits successfully. XSEmu's generic
-progress parser does not understand Foxhound's pipeline-progress lines; use
-the warm-up log to see the actual pipeline counts.
-The existing `warm --used` and internal `warm --these`
-forms still perform pipeline warm-up only. The CLI parser rejects mixing an
-internal worker request with a game path.
+Fresh XSEmu imports select `translate --cache --pipelines --jobs N <game directory>`.
+The command fills the runtime shader cache, then builds the graphics/compute
+pipeline descriptions recorded during gameplay. Its count lines use XSEmu's
+generic parser. The previous `warm` import selected a parser for another fork,
+which could display zero throughout real work. Reimporting the same repository
+URL updates both the source pin and the pre-cache command; rebuilding an old
+saved entry alone does not update its command/parser contract.
+
+During scanning, counts describe files or shader containers examined. The
+pipeline phase replaces them with acknowledged successful host-pipeline builds.
+XSEmu's custom-runner phase label can still say "Translating shaders"; the log
+names each stage and its units. A pass that needs no new builds reports how
+many host pipelines were previously built for the current fingerprint.
+
+A fresh cache has no recorded graphics state. Empty recordings, missing
+recorded shader files, incomplete workers and refused host-pipeline creations
+now return an error with details in the diagnostic log. Refused creations are
+not marked complete, and successful builds are retained for a retry. Older
+completion markers are retried once because they could include refused builds;
+shader caches do not need to be deleted.
+
+The existing `warm --jobs N <game directory>`, `warm --used` and internal
+`warm --these` forms remain available. Pipeline workers cannot take a game path.
 
 XSEmu uses `cargo build --release`; the release profile here uses fat LTO and
 one codegen unit, and the Windows target retains `x86-64-v3` as the upstream
@@ -64,7 +76,8 @@ Full demand paging and live memory migration are not implemented.
 
 ## Automatic diagnostic logs
 
-Gameplay (`run`), pre-cache (`warm`) and shader-only commands write a new log
+Gameplay (`run`), pre-cache (`translate --cache --pipelines`, or manual `warm`)
+and shader-only commands write a new log
 automatically under **`<runner folder>\data\logs`**. In XSEmu, **Open program
 folder**, go up one folder from `bin`, then open `data\logs`.
 The default location for this repository is:
@@ -91,10 +104,12 @@ parent's diagnostics instead of creating hundreds of session files.
 XSEmu's stdout progress protocol is retained. Log files do not contain shader
 or game-file dumps, and nothing is uploaded automatically.
 
-For the unresolved zero-pipeline case, send the newest `foxhound-run-*.log`
-and the `foxhound-warm-*.log` immediately after that run. The counts distinguish
-zero recorded descriptions, zero work after cache/filter checks and worker
-failures. This instrumentation does not establish the cause or fix it yet.
+For a pre-cache failure, send the newest `foxhound-translate-*.log` after a
+fresh XSEmu import (`foxhound-warm-*.log` for a manual warm command). The counts
+distinguish missing recordings, previously built pipelines, refusals and worker
+failures. The parser/accounting repair has been checked with XSEmu's actual
+importer and parser plus fixture workers; a successful D3D12 pre-cache on the
+reported RTX 3070 is still required to establish that machine's result.
 
 The original memory patch was source tree
 `bc46a7466ab94ced3f4fbd538a9441ddf3e855c0`, built locally as commit
