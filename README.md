@@ -14,6 +14,15 @@ With neither set, the extra two-sided fallback policy stays off. The global
 allocation/accounting and weak-reference fixes remain; this is not a full
 reversion to upstream. No performance improvement is claimed for this repair.
 
+A separate FPS pass now selects order-aware **read-only** transfer planning
+and packed 16 MiB GPU texture blocks on detected 8 GiB GeForce RTX 30 adapters.
+It addresses unnecessary submission waits and texture-pool fragmentation;
+the old experimental mirror profile remains opt-in. `VICTORY_RTX30_FPS=0`
+restores the previous defaults, and explicit per-setting overrides still win.
+The shader translator and its cache fingerprint are unchanged, so existing
+pre-cache work can be retained. Hardware FPS improvement still needs a run
+of the same scene; see the [validation and controls](docs/rtx30-8gb.md#fps-pass-after-the-pre-cache-repair).
+
 ## Add this source build to XSEmu
 
 1. In XSEmu, open **Runners → Add custom runner**.
