@@ -185,6 +185,7 @@ impl Session {
             "VICTORY_LOG",
             "VICTORY_TIMER_LOG",
             "VICTORY_WAIT_DETAILS",
+            "VICTORY_CARD_STEPS_PACK",
             "VICTORY_RELAY",
             "VICTORY_RELAY_COPY",
             "VICTORY_CARD_ALL",
