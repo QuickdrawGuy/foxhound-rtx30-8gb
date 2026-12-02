@@ -56,8 +56,18 @@ static BOOK: OnceLock<Option<Mutex<Book>>> = OnceLock::new();
 
 fn book() -> Option<&'static Mutex<Book>> {
     BOOK.get_or_init(|| {
-        let dir = super::library::folder().filter(|_| on())?;
-        std::fs::create_dir_all(&dir).ok()?;
+        if !on() {
+            tracing::info!(setting = ?std::env::var_os("VICTORY_PIPELINE_BOOK"), "pipeline recording disabled");
+            return None;
+        }
+        let Some(dir) = super::library::folder() else {
+            tracing::warn!("pipeline recording unavailable: pipeline cache has not been configured");
+            return None;
+        };
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            tracing::warn!(path = %dir.display(), %error, "pipeline recording directory could not be created");
+            return None;
+        }
         let mut keys = HashSet::new();
         let mut shaders = HashSet::new();
         let ends = [
@@ -76,14 +86,17 @@ fn book() -> Option<&'static Mutex<Book>> {
                 let _ = f.set_len(end);
             }
         }
-        tracing::info!(pipelines = keys.len(), shaders = shaders.len(), "title pipelines known from earlier runs");
+        tracing::info!(path = %dir.display(), pipelines = keys.len(), shaders = shaders.len(), "title pipelines known from earlier runs; recording enabled");
         let spawned = std::thread::Builder::new().name("victory-known".into()).spawn(|| {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 flush();
             }
         });
-        spawned.ok()?;
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "pipeline recording writer thread could not start");
+            return None;
+        }
         Some(Mutex::new(Book { dir, keys, shaders, new: Default::default(), added: 0 }))
     })
     .as_ref()
@@ -141,11 +154,11 @@ fn flush() {
             .open(dir.join(file))
             .and_then(|mut f| f.write_all(bytes));
         if let Err(e) = written {
-            tracing::warn!(error = %e, file, "title pipelines not written down");
+            tracing::warn!(error = %e, file, path = %dir.display(), pipelines = added, "title pipelines not written down");
             return;
         }
     }
-    tracing::info!(pipelines = added, "title pipelines written down");
+    tracing::info!(path = %dir.display(), pipelines = added, "title pipelines written down");
 }
 
 /// Calls `f` with each container's stage, hash, place and length; where the
