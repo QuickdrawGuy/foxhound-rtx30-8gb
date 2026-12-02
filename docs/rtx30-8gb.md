@@ -180,6 +180,40 @@ release runtime linked successfully. The staged six-file asset-policy and
 whitespace checks also passed. These checks do not demonstrate a gameplay
 performance or stability improvement on the reported RTX 3070.
 
+## Automatic logging for the unresolved warm-up report
+
+Each public run/warm/shaders/translate command now creates a session file in
+`Config::data_dir/logs`, with a distinct command/timestamp/PID filename. The
+launcher console filter is separate from the file's INFO-level filter. Runtime
+events from the GPU, loader and pipeline recorder reach the file while the
+CLI's existing stdout lines remain available to XSEmu's progress parser.
+
+Startup/end snapshots include the actual cache path and recording-file sizes.
+Warm-up records known, previously done, blacklisted, used-list and selected
+pipeline counts, plus completed/refused counts and failed or incomplete worker
+batches. Worker stderr is drained concurrently, retaining only 32 lines of at
+most 4096 characters each for a failed/incomplete batch. Internal `warm --these`
+workers do not open their own session files. Recorder initialization failures,
+write failures and output paths are now explicit GPU log events.
+
+File creation uses create-new semantics, retention only recognizes this
+logger's filenames, and writes are not held in a user-space file buffer.
+Returned CLI errors and Rust panic information are saved; a process killed
+externally may lack its end-of-session snapshot. An unwritable log location is
+reported to stderr and does not prevent the command from running.
+
+The update adds diagnostics for the user's continued zero-pipeline report;
+it does not claim the report has been resolved.
+
+Logging validation: 17 native `victory-core` tests and 2 tests against the
+production session module passed. Eight separate-process scenarios exercised
+gameplay/pre-cache file creation with a quiet console, returned errors, Rust
+panic capture, worker suppression, an unwritable log directory, malformed
+config fallback and forced termination after diagnostics had been written.
+The full Windows workspace passed Clippy with default and all features,
+including test targets and `-D warnings`; the Windows release runtime linked.
+These checks validate logging behavior, not a game or GPU performance result.
+
 The architecture and budget rules follow Microsoft's
 [D3D12 resource heap model](https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html)
 and [DXGI memory budget contract](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info).
