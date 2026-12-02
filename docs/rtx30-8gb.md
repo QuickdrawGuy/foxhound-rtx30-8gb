@@ -342,6 +342,56 @@ over 4,000 generated workloads. Other cases check the 128-group limit,
 preserved counts and an indirect read with no directly overlapping writer.
 This is CPU logic validation, not a GPU performance measurement.
 
+### Coalescing unaligned constant-buffer gathers
+
+The next supplied gameplay log confirms the restored defaults: the FPS
+experiment is disabled and texture blocks are 64 MiB with first-fit placement.
+Its 13 samples with at least 1,000 draws per frame have median 10.6 FPS,
+22.1 ms preparing, 65.0 ms waiting for GPU work, and 6.9 ms copying back.
+These runs do not establish a controlled performance comparison. The cache
+loads successfully; only one of these samples has a pipeline being compiled.
+Unsupported pipeline methods and dropped draws remain separate compatibility
+limitations that this change does not repair.
+
+Wait details identify 240–384-byte reads inside the declared 174 MiB shader
+write range. A copy inside the same list often makes hoisting those reads
+unsafe; the existing dependency refusal is retained. Near the run's end,
+7,201 constant fills are served by about 1,784 GPU gather copies per frame.
+This is a concrete command-count cost in addition to the unresolved waits.
+
+The previous gather layout gives every unaligned constant source a separate
+256-byte-aligned destination. Sources with the same remainder modulo 256
+can instead share a span: their offsets from its first source are multiples
+of 256, so every destination view remains aligned. The new layout groups
+only reads from the same host copy and dependency level. It retains all
+logical read ranges, copies before writes, mirror ownership, resource
+lifetimes, descriptor sizes, CPU wait checks and GPU writeback.
+
+Packing is selected only if it uses fewer copy commands, no more transferred
+bytes, and no larger gather-buffer footprint than the previous layout.
+Otherwise both the original copies and every original destination offset
+are restored. A formerly accepted plan therefore cannot overflow the 4 MiB
+gather buffer because of this change. The additional layout calculation is
+CPU work; lower command counts are not a measured FPS gain.
+
+`VICTORY_CARD_STEPS_PACK` is independent of `VICTORY_RTX30_FPS`: unset enables
+it on the detected 8 GiB RTX 30 hardware adapter, `0` disables it, and `1`
+opts in on other hardware. Software adapters keep it disabled. Startup logs
+report the effective selection. `GPU gather layout per frame` reports packed
+layouts and copy counts, transferred KiB and buffer footprint before/after;
+only successfully recorded plans are counted. Existing shader/pipeline
+cache files and their fingerprint inputs are unchanged.
+
+Validation: 13 production allocation/policy tests and six production layout
+tests passed natively. The latter include 2,000 generated layouts whose
+copies are executed in a simulated buffer, checking every logical read,
+CBV alignment, mirror/level separation, nonoverlapping destinations, byte
+counts and allocation bounds. A separate comparison against the unchanged
+previous layout passed 10,000 generated workloads, including destination
+offsets. One synthetic overlapping-constant case reduces 40 copies to one;
+this is a CPU model result, not an RTX benchmark. Windows compilation and
+code checks are recorded separately; gameplay performance remains unverified.
+
 The architecture and budget rules follow Microsoft's
 [D3D12 resource heap model](https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html)
 and [DXGI memory budget contract](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info).

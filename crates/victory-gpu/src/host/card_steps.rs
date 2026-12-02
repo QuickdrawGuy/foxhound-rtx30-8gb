@@ -7,6 +7,11 @@ use std::sync::Arc;
 use super::*;
 use crate::shadow::Shadow;
 
+mod layout;
+use layout::Place;
+#[cfg(test)]
+use layout::{Span, lay_out};
+
 /// The stage (`VICTORY_CARD_STEPS`; off by default): `1` constant buffers
 /// of descriptor tables (`Step::Fill` with a slot of its own), `2` the
 /// title's buffer copies (`Step::Copy`) too, with the steps of the same
@@ -242,73 +247,6 @@ fn join_gap() -> usize {
     *GAP.get_or_init(|| {
         std::env::var("VICTORY_CARD_STEPS_JOIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(4096)
     })
-}
-
-/// A range of a host copy that steps read, and where it goes in the buffer
-/// between ([`lay_out`]).
-#[derive(Clone, Copy, Debug, Default)]
-struct Place {
-    /// The host copy, by its address.
-    from: usize,
-    src: usize,
-    len: usize,
-    level: u32,
-    /// Read through a descriptor slot: a constant buffer view, whose address
-    /// must lie on 256 bytes.
-    slot: bool,
-    at: u64,
-}
-
-/// One copy into the buffer between: of the host copy that place `first`
-/// reads, `[src, src + len)` to `at`.
-#[derive(Debug)]
-struct Span {
-    first: usize,
-    src: usize,
-    len: usize,
-    level: u32,
-    at: u64,
-}
-
-/// Lays out the places in the buffer between (sets their `at`) and returns
-/// the copies that bring them there: the places of one host copy and level
-/// in address order, one copy for each run whose gaps are at most `gap`
-/// bytes. A place in a run lies as far from the run's start as its address
-/// does, and a run starts at an offset that is its address's modulo 256, so
-/// a place on 256 bytes in title memory is on 256 bytes here too. A place
-/// read by a slot whose address is not on 256 bytes gets a copy of its own
-/// at an offset on 256 bytes, as every place did with no joining (`gap` 0
-/// keeps that for all).
-fn lay_out(places: &mut [Place], gap: usize) -> Vec<Span> {
-    let mut order: Vec<usize> = (0..places.len()).collect();
-    order.sort_by_key(|&i| (places[i].from, places[i].level, places[i].src));
-    let mut spans: Vec<Span> = Vec::new();
-    // Whether the last span takes more places.
-    let mut open = false;
-    let mut end = 0u64;
-    for i in order {
-        let p = places[i];
-        let mirrored = gap > 0 && (!p.slot || p.src.is_multiple_of(256));
-        let joins = open
-            && mirrored
-            && spans.last().is_some_and(|s| {
-                places[s.first].from == p.from && s.level == p.level && p.src <= s.src + s.len + gap
-            });
-        if joins {
-            let s = spans.last_mut().unwrap_or_else(|| unreachable!());
-            s.len = s.len.max(p.src + p.len - s.src);
-            places[i].at = s.at + (p.src - s.src) as u64;
-            end = end.max(s.at + s.len as u64);
-        } else {
-            let base = end.next_multiple_of(256);
-            let at = if mirrored { base + (p.src % 256) as u64 } else { base };
-            places[i].at = at;
-            spans.push(Span { first: i, src: p.src, len: p.len, level: p.level, at });
-            end = at + p.len as u64;
-            open = mirrored;
-        }
-    }
-    spans
 }
 
 /// How a fill's bytes get where its list reads them, if the card brings
@@ -883,8 +821,11 @@ static DONE: [std::sync::atomic::AtomicU64; 6] = [const { std::sync::atomic::Ato
 static ORDERED_CUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Since the last frame-rate line: copies into the buffer between (the spans
-/// of [`lay_out`]).
+/// of [`layout::choose`]).
 static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Layouts considered, layouts packed, and copies/bytes/buffer footprint
+/// before and after packing. Count only plans successfully recorded.
+static GATHER_PACK: [std::sync::atomic::AtomicU64; 8] = [const { std::sync::atomic::AtomicU64::new(0) }; 8];
 
 /// What [`Host::card_steps`] took off a submission: the list that does it,
 /// for the submission to run first, and the steps the CPU leaves out (their
@@ -1037,7 +978,7 @@ impl Host {
         let mut ops: Vec<Op> = Vec::with_capacity(chosen.len());
         // The places read (host copy, address, bytes, level), by their number
         // in `read_at`: where in the buffer between their bytes are is laid
-        // out once all are known ([`lay_out`]), and `Op::at` holds the number
+        // out once all are known ([`layout::choose`]), and `Op::at` holds the number
         // until then.
         let mut places: HashMap<(usize, usize, usize, u32), usize> = HashMap::with_capacity_and_hasher(chosen.len(), Default::default());
         let mut read_at: Vec<Place> = Vec::new();
@@ -1120,7 +1061,8 @@ impl Host {
                 read_at[op.at as usize].slot = true;
             }
         }
-        let read_spans = lay_out(&mut read_at, join_gap());
+        let layout = layout::choose(&mut read_at, join_gap(), self.pack_gathers);
+        let read_spans = &layout.spans;
         READS.fetch_add(read_spans.len() as u64, Ordering::Relaxed);
         let end = read_spans.iter().map(|s| s.at + s.len as u64).max().unwrap_or(0);
         if end > BETWEEN {
@@ -1237,6 +1179,18 @@ impl Host {
         DONE[0].fetch_add((ops.len() - copies) as u64, Ordering::Relaxed);
         DONE[1].fetch_add(copies as u64, Ordering::Relaxed);
         DONE[2].fetch_add(ops.iter().map(|op| op.len as u64).sum(), Ordering::Relaxed);
+        for (counter, value) in GATHER_PACK.iter().zip([
+            1,
+            u64::from(layout.packed),
+            layout.before.copies,
+            layout.after.copies,
+            layout.before.bytes,
+            layout.after.bytes,
+            layout.before.end,
+            layout.after.end,
+        ]) {
+            counter.fetch_add(value, Ordering::Relaxed);
+        }
         // Count successful read-only prefix plans that the old whole-
         // submission check would have refused, separately from source rewrites.
         if ordered && !by_source && chosen.iter().any(|&(i, _)| {
@@ -1331,6 +1285,13 @@ pub(super) fn log(frames: f64) {
     tracing::info!(
         "ordered GPU transfer planning per frame: enabled={}, {:.2} read-only prefixes kept ahead of placed copies, {:.2} submissions split at list boundaries (VICTORY_PLACED_ORDER)",
         placed_order(), d[5], ORDERED_CUTS.swap(0, Ordering::Relaxed) as f64 / frames,
+    );
+    let p: Vec<f64> = GATHER_PACK.iter().map(|n| n.swap(0, Ordering::Relaxed) as f64 / frames).collect();
+    tracing::info!(
+        "GPU gather layout per frame (VICTORY_CARD_STEPS_PACK): enabled={}, {:.2} of {:.2} layouts packed; \
+         {:.1} -> {:.1} copies, {:.1} -> {:.1} KiB copied, {:.1} -> {:.1} KiB buffer footprint",
+        host().is_some_and(|h| h.pack_gathers), p[1], p[0], p[2], p[3], p[4] / 1024.0, p[5] / 1024.0,
+        p[6] / 1024.0, p[7] / 1024.0,
     );
     #[cfg(feature = "diagnostics")]
     {
