@@ -395,36 +395,45 @@ pub fn run(
 
 /// Every shader found into the cache runs translate from.
 pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
+    precompile_with_progress(paths, jobs, false)
+}
+
+/// XSEmu custom imports use the generic count parser for `translate --cache`.
+/// Count scanned files here; the following pipeline phase replaces that
+/// count with actual host-pipeline builds. Shader counts stay in the log.
+pub(crate) fn precompile_with_progress(paths: Vec<PathBuf>, jobs: Option<usize>, progress: bool) -> Result<()> {
     let cfg = victory_core::Config::load()?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
     let paths = crate::default_paths(paths)?;
     let threads =
-        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+        jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get())).max(1);
     victory_core::logging::record(format_args!("shader pre-cache start: paths={paths:?} cache={} workers={threads}", cfg.cache_dir.display()));
     let started = std::time::Instant::now();
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
     let failed = Mutex::new(BTreeMap::<String, (usize, String)>::new());
-    for root in &paths {
-        for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
-                continue;
-            }
-            let Ok(data) = std::fs::read(entry.path()) else {
-                continue;
-            };
+    let files: Vec<PathBuf> = paths.iter().flat_map(|root| walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok))
+        .filter(|entry| entry.file_type().is_file() && entry.metadata().is_ok_and(|m| m.len() <= MAX_FILE))
+        .map(|entry| entry.into_path()).collect();
+    if progress {
+        anyhow::ensure!(!files.is_empty(), "no readable shader input files found under {paths:?}");
+        println!("Shader files scanned: 0/{}", files.len());
+    }
+    let mut last_progress = started;
+    for (index, path) in files.iter().enumerate() {
+        if let Ok(data) = std::fs::read(path) {
             let jobs = sources(&data);
             let next = AtomicUsize::new(0);
+            let scanned = AtomicUsize::new(0);
+            let reported = Mutex::new(0usize);
+            if progress && !jobs.is_empty() { println!("Shader containers scanned: 0/{}", jobs.len()); }
             std::thread::scope(|s| {
                 for _ in 0..threads.min(jobs.len()) {
                     s.spawn(|| {
                         while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                            let Some(bytes) = job.bytes() else { continue };
-                            let hash = blake3::hash(&bytes);
-                            if !lock(&seen).insert(hash) {
-                                continue;
-                            }
-                            match victory_hle::modules::d3d12x::precompile(&bytes) {
+                            let unique = job.bytes().filter(|bytes| lock(&seen).insert(blake3::hash(bytes)));
+                            if let Some(bytes) = unique {
+                              match victory_hle::modules::d3d12x::precompile(&bytes) {
                                 Ok(_) => {
                                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                     if n.is_multiple_of(1000) {
@@ -434,13 +443,28 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                                 }
                                 Err(why) => {
                                     let mut failed = lock(&failed);
-                                    failed.entry(why).or_insert_with(|| (0, hash.to_hex()[..16].to_owned())).0 += 1;
+                                    failed.entry(why).or_insert_with(|| (0, blake3::hash(&bytes).to_hex()[..16].to_owned())).0 += 1;
+                                }
+                              }
+                            }
+                            let count = scanned.fetch_add(1, Ordering::Relaxed) + 1;
+                            if progress && (count.is_multiple_of(1000) || count == jobs.len()) {
+                                let mut last = lock(&reported);
+                                if count > *last {
+                                    println!("Shader containers scanned: {count}/{}", jobs.len());
+                                    *last = count;
                                 }
                             }
                         }
                     });
                 }
             });
+        } else {
+            victory_core::logging::record(format_args!("shader input could not be read: {}", path.display()));
+        }
+        if progress && (index + 1 == files.len() || last_progress.elapsed().as_secs() >= 1) {
+            println!("Shader files scanned: {}/{}", index + 1, files.len());
+            last_progress = std::time::Instant::now();
         }
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -455,6 +479,7 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         println!("  {n:>5}  {why}  (e.g. {hash})");
         victory_core::logging::record(format_args!("shader pre-cache refusal: count={n} reason={why} example_hash={hash}"));
     }
+    anyhow::ensure!(!progress || done.load(Ordering::Relaxed) > 0, "no shaders were cached; see the shader refusal summary in the diagnostic log");
     Ok(())
 }
 

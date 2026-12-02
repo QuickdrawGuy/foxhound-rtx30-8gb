@@ -19,6 +19,8 @@ mod translate;
 mod warm;
 #[cfg(windows)]
 mod warm_options;
+#[cfg(windows)]
+mod warm_protocol;
 
 use std::path::PathBuf;
 
@@ -82,6 +84,10 @@ enum Command {
     /// translator and report what it cannot handle yet.
     Translate {
         paths: Vec<PathBuf>,
+        /// Fill the runtime shader cache; with --pipelines also warm the
+        /// graphics/compute descriptions recorded by earlier game runs.
+        #[arg(long, conflicts_with_all = ["validate", "list", "warm"])]
+        cache: bool,
         /// Check emitted DXIL with dxil.dll's validator (`VICTORY_DXIL`,
         /// else the newest Windows SDK's).
         #[arg(long)]
@@ -117,10 +123,10 @@ enum Command {
     /// driver's cache on disk has them before a run needs one: once per change
     /// of the translator or the driver. Goes on where it was stopped.
     #[cfg(windows)]
-    Warm {
-        #[command(flatten)]
-        options: warm_options::WarmOptions,
-    },
+    // XSEmu's importer recognizes the cache-capable Translate command
+    // below and uses its generic count parser. Its special warm-command
+    // parser belongs to another VIctory fork and cannot read our output.
+    Warm(warm_options::WarmOptions),
     /// Prepare, map and bind a title executable; with --execute, run it.
     Run {
         exe: PathBuf,
@@ -239,12 +245,23 @@ fn execute_cli(session: Option<&session_log::Session>) -> Result<()> {
         } => shader::run(paths, verbose || disasm, disasm),
         Command::Translate {
             paths,
+            cache,
             validate,
             pipelines,
             list,
             jobs,
             warm,
         } => {
+            if cache {
+                translate::precompile_with_progress(paths, jobs, true)?;
+                if pipelines {
+                    #[cfg(windows)]
+                    return warm::run(jobs, None, false, false, None, true);
+                    #[cfg(not(windows))]
+                    anyhow::bail!("host pipeline pre-cache requires Windows");
+                }
+                return Ok(());
+            }
             // `VICTORY_VIEW_LIMIT=<null slot>`: translate as on a host whose view heap is capped
             if let Some(n) = std::env::var("VICTORY_VIEW_LIMIT").ok().and_then(|v| v.parse().ok()) {
                 victory_shader::emit::set_view_heap_limit(n);
@@ -260,11 +277,11 @@ fn execute_cli(session: Option<&session_log::Session>) -> Result<()> {
         }
         Command::Shaders { paths, jobs } => translate::precompile(paths, jobs),
         #[cfg(windows)]
-        Command::Warm { options } => {
+        Command::Warm(options) => {
             if !options.paths.is_empty() {
                 translate::precompile(options.paths, options.jobs)?;
             }
-            warm::run(options.jobs, options.limit, options.again, options.used, options.these)
+            warm::run(options.jobs, options.limit, options.again, options.used, options.these, false)
         }
         Command::Run {
             exe,
@@ -382,3 +399,39 @@ fn load_mods() {
 
 #[cfg(not(windows))]
 fn load_mods() {}
+
+#[cfg(test)]
+mod precache_cli_tests {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn warm_still_accepts_worker_and_game_path_arguments() {
+        let cli = Cli::try_parse_from(["victory", "warm", "--these", "4,8"]).unwrap();
+        assert!(matches!(cli.command, Command::Warm(options) if options.these.as_deref() == Some("4,8")));
+        let cli = Cli::try_parse_from(["victory", "warm", "--jobs", "2", r"C:\Owned game"]).unwrap();
+        assert!(matches!(cli.command, Command::Warm(options) if options.jobs == Some(2) && options.paths == vec![PathBuf::from(r"C:\Owned game")]));
+    }
+
+    #[test]
+    fn xsemu_generic_cache_command_keeps_its_arguments() {
+        let cli = Cli::try_parse_from(["victory", "translate", "--cache", "--pipelines", "--jobs", "16", r"C:\Owned game"])
+            .unwrap();
+        match cli.command {
+            Command::Translate { cache, pipelines, jobs, paths, .. } => {
+                assert!(cache && pipelines);
+                assert_eq!(jobs, Some(16));
+                assert_eq!(paths, vec![PathBuf::from(r"C:\Owned game")]);
+            }
+            _ => panic!("unexpected command"),
+        }
+    }
+
+    #[test]
+    fn runtime_cache_mode_cannot_be_confused_with_inspection_modes() {
+        for option in ["--validate", "--list"] {
+            assert!(Cli::try_parse_from(["victory", "translate", "--cache", option]).is_err());
+        }
+        assert!(Cli::try_parse_from(["victory", "translate", "--cache", "--warm", "all"]).is_err());
+    }
+}
