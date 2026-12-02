@@ -23,6 +23,14 @@ Normal release logs now include bounded details of the reads that force GPU
 waits. The shader translator and its cache fingerprint are unchanged, so
 existing pre-cache work can be retained. See the [measurements and controls](docs/rtx30-8gb.md#fps-pass-after-the-pre-cache-repair).
 
+Constant-buffer GPU gather packing is enabled separately on matching 8 GiB
+RTX 30 adapters. It combines compatible reads only when this reduces GPU
+copy commands without increasing transferred bytes or scratch-buffer space.
+It retains the existing ordering, ownership and wait checks. The run log's
+`GPU gather layout per frame` line reports before/after copy counts and bytes;
+`VICTORY_CARD_STEPS_PACK=0` restores the previous layout. This targets measured
+copy overhead; an in-game FPS improvement has not yet been established.
+
 ## Add this source build to XSEmu
 
 1. In XSEmu, open **Runners → Add custom runner**.
