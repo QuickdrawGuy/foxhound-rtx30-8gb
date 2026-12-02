@@ -79,6 +79,27 @@ pub(crate) fn profile_enabled(detected: bool, requested: Option<&str>) -> bool {
     }
 }
 
+/// Allocation and ordering defaults for the detected 8 GiB Ampere adapter.
+/// Independent of the experimental split-memory profile: this neither changes
+/// the mirrors nor suppresses GPU writeback. Unknown/nonmatching cards keep
+/// their existing defaults, even if the switch is set to `1`.
+pub(crate) fn fps_defaults(detected: bool, requested: Option<&str>) -> bool {
+    detected && requested.map(str::trim) != Some("0")
+}
+
+pub(crate) fn texture_block_mb(compact: bool, requested: Option<&str>) -> u64 {
+    requested
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|mb| mb.is_power_of_two() && (8..=256).contains(mb))
+        .unwrap_or(if compact { 16 } else { 64 })
+}
+
+/// Preserve explicit per-switch overrides. Automatic packing applies only to
+/// GPU texture blocks; staging and shared-RAM pools retain their old policy.
+pub(crate) fn pool_packing(compact: bool, gpu_textures: bool, requested: Option<bool>) -> bool {
+    requested.unwrap_or(compact && gpu_textures)
+}
+
 /// WDDM normally gives an 8 GiB board less than 8 GiB. Give its frequently
 /// sampled windows a small VRAM cache instead of excluding that board at
 /// an 8 GiB *budget* threshold. The live allocation check still applies.
@@ -100,6 +121,40 @@ pub(crate) fn try_reserve(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fps_defaults_are_scoped_and_independent_of_experimental_mirrors() {
+        assert!(fps_defaults(true, None));
+        assert!(fps_defaults(true, Some("1")));
+        assert!(!fps_defaults(true, Some(" 0 ")));
+        assert!(!fps_defaults(false, None));
+        assert!(!fps_defaults(false, Some("1")));
+        assert!(!profile_enabled(true, None));
+    }
+
+    #[test]
+    fn texture_block_defaults_and_overrides_stay_bounded() {
+        assert_eq!(texture_block_mb(true, None), 16);
+        assert_eq!(texture_block_mb(false, None), 64);
+        for mb in [8, 16, 32, 64, 128, 256] {
+            let requested = mb.to_string();
+            assert_eq!(texture_block_mb(true, Some(&requested)), mb);
+            assert_eq!(texture_block_mb(false, Some(&requested)), mb);
+        }
+        for invalid in ["0", "7", "24", "512", "-16", "invalid"] {
+            assert_eq!(texture_block_mb(true, Some(invalid)), 16);
+            assert_eq!(texture_block_mb(false, Some(invalid)), 64);
+        }
+    }
+
+    #[test]
+    fn automatic_packing_does_not_change_staging_or_shared_memory_pools() {
+        assert!(pool_packing(true, true, None));
+        assert!(!pool_packing(true, false, None));
+        assert!(!pool_packing(false, true, None));
+        assert!(!pool_packing(true, true, Some(false)));
+        assert!(pool_packing(false, false, Some(true)));
+    }
 
     fn textures(budget: u64, used: u64) -> TextureAdmission {
         TextureAdmission {

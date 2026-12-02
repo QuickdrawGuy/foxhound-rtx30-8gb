@@ -62,6 +62,9 @@ pub(crate) struct Host {
     pub(crate) software: bool,
     /// Conservative split-memory defaults for 8 GiB GeForce Ampere boards.
     pub(crate) compact_memory: bool,
+    /// Ordering and texture-pool defaults for a detected 8 GiB Ampere board.
+    /// Separate from the experimental memory-coherence profile above.
+    fps_defaults: bool,
     /// 1-descriptor shader-visible fallback heaps bound when a command list
     /// omits a view or sampler heap while using directly-indexed root signatures.
     fallback_view: OnceLock<Option<ID3D12DescriptorHeap>>,
@@ -996,6 +999,10 @@ pub(crate) fn compact_memory() -> bool {
     made_host().is_some_and(|h| h.compact_memory)
 }
 
+pub(crate) fn ampere_fps_defaults() -> bool {
+    made_host().is_some_and(|h| h.fps_defaults)
+}
+
 /// The host GPU, created on first use; `None` without one (a run then
 /// behaves as before: nothing executes).
 /// The most of the card's memory taken as this process's budget, in bytes, whatever the system
@@ -1204,6 +1211,11 @@ fn create() -> windows::core::Result<Host> {
         let compact_memory = !software && crate::memory_policy::profile_enabled(
             compact_detected, std::env::var("VICTORY_RTX30_8GB").ok().as_deref(),
         );
+        let fps_defaults = crate::memory_policy::fps_defaults(
+            compact_detected, std::env::var("VICTORY_RTX30_FPS").ok().as_deref(),
+        );
+        tracing::info!(enabled = fps_defaults, detected = compact_detected,
+            "8 GiB Ampere FPS defaults: ordered submission planning and compact texture pools (VICTORY_RTX30_FPS=0 restores prior defaults)");
         if compact_memory {
             tracing::info!("8 GiB RTX 30 memory profile: bounded local caches, coherent submission copies and GPU readback (VICTORY_RTX30_8GB=0 disables)");
         }
@@ -1225,6 +1237,7 @@ fn create() -> windows::core::Result<Host> {
             adapter,
             software,
             compact_memory,
+            fps_defaults,
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
             relay_copying: OnceLock::new(),

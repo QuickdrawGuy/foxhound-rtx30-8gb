@@ -31,7 +31,8 @@ use windows::core::{GUID, HRESULT, IUnknown, Interface};
 const BLOCK: u64 = 64 << 20;
 
 /// Bytes of a texture block in the card's memory: `VICTORY_TEXTURE_BLOCK_MB`
-/// (a power of two from 8 to 256; 64, [`BLOCK`], unless given).
+/// (a power of two from 8 to 256; 16 on a detected 8 GiB Ampere adapter,
+/// otherwise 64, [`BLOCK`], unless given).
 ///
 /// A block goes back to the card only when no texture is left in it. In 20
 /// minutes of play (2026-11-28, RTX 4070 SUPER, budget 11,013 MB) 1.1 to 1.9
@@ -41,20 +42,20 @@ const BLOCK: u64 = 64 << 20;
 fn texture_block() -> u64 {
     static SIZE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| {
-        std::env::var("VICTORY_TEXTURE_BLOCK_MB")
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .filter(|mb| mb.is_power_of_two() && (8..=256).contains(mb))
-            .map_or(BLOCK, |mb| mb << 20)
+        crate::memory_policy::texture_block_mb(
+            crate::host::ampere_fps_defaults(),
+            std::env::var("VICTORY_TEXTURE_BLOCK_MB").ok().as_deref(),
+        ) << 20
     })
 }
 
 /// Whether a piece is cut from the fullest block it fits in, not the first
-/// (`VICTORY_POOL_PACK=1`; off unless asked for): the emptiest blocks are
-/// left to drain, so that they go back whole ([`texture_block`]'s reason).
-fn pack() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("VICTORY_POOL_PACK").is_some_and(|v| v == "1"))
+/// (`VICTORY_POOL_PACK=1`; automatic for GPU texture pools on 8 GiB Ampere):
+/// the emptiest blocks are left to drain, so they can go back whole.
+fn pack(gpu_textures: bool) -> bool {
+    static EXPLICIT: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let explicit = *EXPLICIT.get_or_init(|| std::env::var_os("VICTORY_POOL_PACK").map(|v| v == "1"));
+    crate::memory_policy::pool_packing(crate::host::ampere_fps_defaults(), gpu_textures, explicit)
 }
 /// Bytes of a PC-memory texture block; smaller so commit pressure does not
 /// block pooling or force individual committed allocations.
@@ -311,27 +312,7 @@ impl<B: Clone> Pool<B> {
             return None;
         }
         self.rested(now);
-        let mut found = None;
-        if pack() {
-            // The ripe block with the fewest free bytes that has a place.
-            let fullest = self
-                .blocks
-                .iter()
-                .enumerate()
-                .filter_map(|(i, b)| b.as_ref().filter(|b| ripe.is(b) && b.free.place(len, align).is_some()).map(|b| (b.free.1, i)))
-                .min();
-            found = fullest.and_then(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)));
-        } else {
-            for (i, block) in self.blocks.iter_mut().enumerate() {
-                if let Some(block) = block
-                    && ripe.is(block)
-                    && let Some(start) = block.free.take(len, align)
-                {
-                    found = Some((i, start));
-                    break;
-                }
-            }
-        }
+        let mut found = self.find_piece(len, align, ripe, pack(self.block_size == 0));
         if found.is_none() && ripe.ahead > 0 {
             // The one that has been there the longest.
             let mut unripe: Vec<(u64, usize)> =
@@ -367,6 +348,31 @@ impl<B: Clone> Pool<B> {
         let again = start < block.used_to;
         block.used_to = block.used_to.max(start + len);
         Some((Piece { block: i, start, len }, block.memory.clone(), again))
+    }
+
+    /// Select an existing ripe block. Keeping selection separate lets its
+    /// packing and alignment guarantees be checked without driver allocations.
+    fn find_piece(&mut self, len: u64, align: u64, ripe: Ripe, packing: bool) -> Option<(usize, u64)> {
+        if packing {
+            // The ripe block with the fewest free bytes that has a place.
+            let fullest = self
+                .blocks
+                .iter()
+                .enumerate()
+                .filter_map(|(i, b)| b.as_ref().filter(|b| ripe.is(b) && b.free.place(len, align).is_some()).map(|b| (b.free.1, i)))
+                .min();
+            fullest.and_then(|(_, i)| Some((i, self.blocks[i].as_mut()?.free.take(len, align)?)))
+        } else {
+            for (i, block) in self.blocks.iter_mut().enumerate() {
+                if let Some(block) = block
+                    && ripe.is(block)
+                    && let Some(start) = block.free.take(len, align)
+                {
+                    return Some((i, start));
+                }
+            }
+            None
+        }
     }
 
     fn grow(&mut self, now: u64, make: &mut impl FnMut() -> Option<B>) -> Option<B> {
@@ -486,7 +492,7 @@ pub(crate) fn log() {
          empty, {thin} under a quarter used; longest free range {} KB a block on average; since the start {} textures put in free \
          space of card blocks for want of room, {} found none (VICTORY_PC_HOLES={})",
         texture_block() >> 20,
-        if pack() { "pieces from the fullest block, VICTORY_POOL_PACK=1" } else { "pieces from the first block with room" },
+        if pack(true) { "pieces from the fullest block, VICTORY_POOL_PACK" } else { "pieces from the first block with room" },
         HELD.load(Ordering::Relaxed) >> 20,
         free >> 20,
         resting >> 20,
@@ -995,6 +1001,38 @@ unsafe fn texture_in_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fragmented_pool() -> Pool<u32> {
+        let mut pool = Pool::new(2, 1024);
+        pool.add(10, 0);
+        pool.add(20, 0);
+        pool.blocks[0].as_mut().unwrap().free.take(256, 1).unwrap();
+        pool.blocks[1].as_mut().unwrap().free.take(768, 1).unwrap();
+        pool
+    }
+
+    #[test]
+    fn packing_leaves_the_sparse_block_free_to_drain() {
+        let mut packed = fragmented_pool();
+        assert_eq!(packed.find_piece(128, 64, Ripe::ALL, true), Some((1, 768)));
+        assert_eq!(packed.blocks[0].as_ref().unwrap().free.1, 768);
+        assert_eq!(packed.blocks[1].as_ref().unwrap().free.1, 128);
+        let mut first = fragmented_pool();
+        assert_eq!(first.find_piece(128, 64, Ripe::ALL, false), Some((0, 256)));
+    }
+
+    #[test]
+    fn packing_still_requires_alignment_and_a_ripe_block() {
+        let mut pool = fragmented_pool();
+        pool.blocks[1].as_mut().unwrap().made = 3;
+        let before = Ripe { started: 4, finished: 2, ahead: 1 };
+        assert_eq!(pool.find_piece(128, 64, before, true), Some((0, 256)));
+        let ready = Ripe { finished: 3, ..before };
+        assert_eq!(pool.find_piece(128, 64, ready, true), Some((1, 768)));
+        // This block has enough free bytes in total, but no aligned fit.
+        pool.blocks[1].as_mut().unwrap().free = Ranges(BTreeMap::from([(1, 127)]), 127);
+        assert_eq!(pool.find_piece(64, 256, ready, true), Some((0, 512)));
+    }
 
     #[test]
     fn ranges_are_cut_aligned_and_join_again() {
