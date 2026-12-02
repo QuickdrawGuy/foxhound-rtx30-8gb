@@ -10,6 +10,7 @@ mod inspect;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod replay;
 mod run;
+mod session_log;
 #[cfg(windows)]
 mod runner_profile;
 mod shader;
@@ -184,6 +185,15 @@ enum Console {
 }
 
 fn main() -> Result<()> {
+    let session = session_log::prepare();
+    let result = execute_cli(session.as_ref());
+    if let Some(session) = session {
+        session.finish(&result);
+    }
+    result
+}
+
+fn execute_cli(session: Option<&session_log::Session>) -> Result<()> {
     // XSEmu's generic source runner does not start Foxhound's C# launcher.
     #[cfg(windows)]
     runner_profile::apply();
@@ -195,12 +205,21 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     agility::match_d3d12_core();
     victory_core::logging::init("info");
+    if let Some(session) = session {
+        session.started();
+    }
     // The audio recorder `run` starts for `VICTORY_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if victory_hle::modules::audio::capture::child() {
         return Ok(());
     }
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            victory_core::logging::record(format_args!("command-line error: {error}"));
+            error.exit();
+        }
+    };
     match cli.command {
         Command::Inspect {
             file,

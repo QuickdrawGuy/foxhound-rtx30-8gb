@@ -1,7 +1,7 @@
 //! `victory warm`: host pipelines made ahead of a run (`known_pipelines`), in
 //! processes of their own: a compiler that crashes or hangs costs one pipeline.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -37,7 +37,9 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
     let done_file = dir.join("warm-done.txt");
     let bad_file = dir.join("warm-bad.txt");
     let keys = known::keys(&dir);
+    victory_core::logging::record(format_args!("pipeline warm-up input: cache={} known={} fingerprint={fingerprint} used_only={used} again={again} limit={limit:?}", dir.display(), keys.len()));
     if keys.is_empty() {
+        victory_core::logging::record(format_args!("pipeline warm-up has zero recorded descriptions; this is distinct from zero newly built pipelines in an already warm cache"));
         println!("0 pipelines recorded in {}", dir.display());
         println!("No recorded graphics/compute pipeline descriptions are available to build. Play with this runner first, then pre-cache again; VICTORY_PIPELINE_BOOK=1 records them during gameplay.");
         return Ok(());
@@ -63,9 +65,11 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         })
         .collect();
     all.sort_by_key(|&n| (!early.contains(keys[n].as_str()), &keys[n]));
+    let eligible = all.len();
     all.truncate(limit.unwrap_or(usize::MAX));
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let jobs = jobs.unwrap_or(cores * 2 / 3).max(1);
+    victory_core::logging::record(format_args!("pipeline warm-up plan: known={} matching_done_entries={} blacklisted_entries={} used_list_entries={} eligible_before_limit={eligible} to_build={} workers={jobs}", keys.len(), done.len(), bad.len(), early.len(), all.len()));
     println!(
         "{} pipelines known, {} made before ({fingerprint}), {} bad; {} to make, {jobs} processes",
         keys.len(),
@@ -96,6 +100,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             let count = state.0.len();
                             if count.is_multiple_of(1000) {
                                 println!("{count} of {}, {:.0} s", all.len(), began.elapsed().as_secs_f64());
+                                victory_core::logging::record(format_args!("pipeline warm-up progress: completed={count} planned={} elapsed_s={:.1}", all.len(), began.elapsed().as_secs_f64()));
                             }
                             drop(state);
                             let _ = writeln!(lock(&done_out), "{fingerprint} {}", keys[n]);
@@ -105,6 +110,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
                             (Some(why), Some((&n, after))) => {
                                 // The one it was at.
                                 println!("pipeline {n} {}: {why}", keys[n]);
+                                victory_core::logging::record(format_args!("pipeline worker failed: index={n} key={} reason={why}", keys[n]));
                                 let _ = writeln!(lock(&bad_out), "{} {why}", keys[n]);
                                 lock(&state).2 += 1;
                                 rest = after;
@@ -117,6 +123,7 @@ pub fn run(jobs: Option<usize>, limit: Option<usize>, again: bool, used: bool, t
         }
     });
     let (mut times, refused, crashed) = state.into_inner().unwrap_or_else(|e| e.into_inner());
+    victory_core::logging::record(format_args!("pipeline warm-up result: planned={} completed={} host_pipelines={} refused={refused} worker_failures={crashed} elapsed_s={:.1}", all.len(), times.len(), times.len().saturating_sub(refused), began.elapsed().as_secs_f64()));
     times.sort_by(f64::total_cmp);
     let at = |q: f64| times.get((times.len() as f64 * q) as usize).copied().unwrap_or(0.0);
     println!(
@@ -146,17 +153,40 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
             .args(["warm", "--these", &list.join(",")])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .creation_flags(IDLE_PRIORITY_CLASS)
             .spawn()
     });
-    let Ok(mut process) = spawned else { return (these.len(), None) };
-    let Some(out) = process.stdout.take() else { return (these.len(), None) };
+    let mut process = match spawned {
+        Ok(process) => process,
+        Err(error) => {
+            victory_core::logging::record(format_args!("pipeline worker could not start: requested={} error={error}", these.len()));
+            return (these.len(), None);
+        }
+    };
+    let Some(out) = process.stdout.take() else {
+        victory_core::logging::record(format_args!("pipeline worker stdout was not available"));
+        return (these.len(), None);
+    };
+    let stderr = process.stderr.take();
     let process = Mutex::new(process);
     let (heard, over) = (Mutex::new(Instant::now()), AtomicBool::new(false));
     let hung = AtomicBool::new(false);
     let mut made = 0;
-    std::thread::scope(|s| {
+    let mut refused = 0;
+    let stderr_tail = std::thread::scope(|s| {
+        // Drain stderr concurrently so diagnostics can never fill a worker's pipe.
+        // Only keep a bounded tail, written to the parent log on a failed/incomplete batch.
+        let errors = s.spawn(move || {
+            let mut tail = VecDeque::new();
+            if let Some(stderr) = stderr {
+                for bytes in BufReader::new(stderr).split(b'\n').map_while(Result::ok) {
+                    tail.push_back(String::from_utf8_lossy(&bytes).chars().take(4096).collect::<String>());
+                    if tail.len() > 32 { tail.pop_front(); }
+                }
+            }
+            tail
+        });
         let watchdog = s.spawn(|| {
             loop {
                 std::thread::park_timeout(Duration::from_millis(500));
@@ -178,14 +208,22 @@ fn child(these: &[usize], mut each: impl FnMut(usize, f64, bool)) -> (usize, Opt
                 && let (Ok(n), Ok(ms)) = (n.parse(), ms.parse())
             {
                 made += 1;
+                refused += usize::from(there != "1");
                 each(n, ms, there == "1");
             }
         }
         over.store(true, Ordering::Release);
         watchdog.thread().unpark();
+        errors.join().unwrap_or_default()
     });
     let status = lock(&process).wait();
     let well = status.as_ref().is_ok_and(|s| s.success());
+    if !well || made != these.len() || refused > 0 {
+        victory_core::logging::record(format_args!("pipeline worker batch: requested={} completed={made} refused={refused} status={status:?} hung={}", these.len(), hung.load(Ordering::Relaxed)));
+        for line in stderr_tail {
+            victory_core::logging::record(format_args!("pipeline worker stderr: {line}"));
+        }
+    }
     if well {
         return (these.len(), None);
     }

@@ -400,6 +400,7 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     let paths = crate::default_paths(paths)?;
     let threads =
         jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()));
+    victory_core::logging::record(format_args!("shader pre-cache start: paths={paths:?} cache={} workers={threads}", cfg.cache_dir.display()));
     let started = std::time::Instant::now();
     let seen = Mutex::new(HashSet::new());
     let done = AtomicUsize::new(0);
@@ -428,6 +429,7 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
                                     let n = done.fetch_add(1, Ordering::Relaxed) + 1;
                                     if n.is_multiple_of(1000) {
                                         println!("{n} shaders in the cache, {:.0} s", started.elapsed().as_secs_f64());
+                                        victory_core::logging::record(format_args!("shader pre-cache progress: cached={n} elapsed_s={:.1}", started.elapsed().as_secs_f64()));
                                     }
                                 }
                                 Err(why) => {
@@ -442,6 +444,7 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
         }
     }
     let failed = failed.into_inner().unwrap_or_else(|e| e.into_inner());
+    victory_core::logging::record(format_args!("shader pre-cache result: cached={} refused={} elapsed_s={:.1}", done.load(Ordering::Relaxed), failed.values().map(|f| f.0).sum::<usize>(), started.elapsed().as_secs_f64()));
     println!(
         "{} shaders in the cache, {} do not translate, {:.0} s",
         done.load(Ordering::Relaxed),
@@ -450,6 +453,7 @@ pub fn precompile(paths: Vec<PathBuf>, jobs: Option<usize>) -> Result<()> {
     );
     for (why, (n, hash)) in failed {
         println!("  {n:>5}  {why}  (e.g. {hash})");
+        victory_core::logging::record(format_args!("shader pre-cache refusal: count={n} reason={why} example_hash={hash}"));
     }
     Ok(())
 }
