@@ -166,10 +166,10 @@ are recorded in the custom runner's own cache for a later `warm` invocation.
 Shader translation is separate from pipeline creation. Without recorded
 pipeline state, a successful shader scan does not build graphics pipelines.
 Warm-up now creates its pipeline directory even on a fresh cache and explains
-the empty-recording case. XSEmu's generic importer still uses a different
-line parser, so its progress display does not represent the pipeline phase;
-the warm-up log contains the actual pipeline counts. A real run and subsequent
-warm-up on Windows are still required to verify the complete path.
+the empty-recording case. At that stage XSEmu's importer still chose a
+different line parser; the subsequent protocol repair below addresses that.
+A real run and subsequent warm-up on Windows are still required to verify
+the complete path.
 
 Repair checks on 2026-12-01: all 4 production launch-default tests and all 9
 memory-policy tests passed natively. The tests check parity with the upstream
@@ -213,6 +213,45 @@ config fallback and forced termination after diagnostics had been written.
 The full Windows workspace passed Clippy with default and all features,
 including test targets and `-D warnings`; the Windows release runtime linked.
 These checks validate logging behavior, not a game or GPU performance result.
+
+## Pre-cache protocol and completion repair
+
+The supplied gameplay log reports 83,581 pipeline descriptions written, while
+the pre-cache video shows XSEmu's custom runner with an unchanging zero count.
+The video ends during scanning and does not establish the final GPU result.
+The released XSEmu v0.2.5 importer selects `victory-dexnom` for the previous
+CLI shape, but that parser recognizes none of Foxhound's shader-count or
+pipeline-count lines. This mismatch is reproduced against XSEmu's actual C++
+importer and parser.
+
+`Translate` now implements `--cache`: its `--pipelines` mode fills the runtime
+shader cache and then runs recorded-pipeline warm-up. The backwards-compatible
+`Warm` command uses Clap's tuple form, so XSEmu detects the implemented
+cache-capable Translate contract and selects its generic count parser.
+Reimport the same repository URL to replace both the saved commit and the
+pre-cache contract. No XSEmu executable modification is required.
+
+Scanning emits file/container counts; the pipeline phase emits actual
+acknowledged successful builds. Empty recordings and missing shader files
+produce explicit errors. Worker receipts must be in the requested order,
+name a started pipeline and contain a valid time/outcome. A zero exit without
+all receipts, a spawn failure or a malformed protocol stops the pass instead
+of silently consuming a batch. Only a compiler failure during a named pipeline
+can blacklist that pipeline. Refused creations are not written to the done
+file, and a partial pass retains successful markers but returns an error.
+The `pso2-` completion stamp retries older markers that could include refusals;
+it does not invalidate shader translations or delete driver caches.
+
+Validation for this repair: 16 native tests exercise the production receipt
+parser, CLI shapes and existing warm options. Sixteen process scenarios import
+the actual production worker orchestration with a fixture GPU backend: success,
+reuse, missing/partial receipts, retries, host refusals, compiler crashes,
+startup/protocol/spawn failures, concurrent workers, old markers and empty
+recordings. Every scenario's output is read by the actual released XSEmu
+progress parser. The complete Windows workspace also passed Clippy with
+default/all features and test targets under `-D warnings`; the Windows x64
+release runtime linked successfully. This is protocol and persistence
+testing, not execution of D3D12 or proof of an RTX FPS improvement.
 
 The architecture and budget rules follow Microsoft's
 [D3D12 resource heap model](https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html)
