@@ -87,7 +87,7 @@ pub(super) fn stage() -> u32 {
 /// what is done on the card in front of the lists if that stands behind it in
 /// them (`VICTORY_PLACED_ORDER=1`; off: wherever it stands), and a
 /// submission where it does is cut behind the copy's list ([`cut_for`]).
-/// Enabled on detected 8 GiB Ampere boards; an explicit `0` restores the
+/// Opt-in on detected 8 GiB Ampere boards; the default retains the
 /// conservative whole-submission check. This never redirects a fill to the
 /// copy's source (`VICTORY_PLACED_READS` remains a separate opt-in).
 ///
@@ -994,7 +994,6 @@ impl Host {
             Err(why) => {
                 DONE[3].fetch_add(1, Ordering::Relaxed);
                 count_refusal(why);
-                #[cfg(feature = "diagnostics")]
                 refused(why);
                 let _ = why;
                 None
