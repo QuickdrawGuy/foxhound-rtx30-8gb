@@ -65,6 +65,9 @@ pub(crate) struct Host {
     /// Ordering and texture-pool defaults for a detected 8 GiB Ampere board.
     /// Separate from the experimental memory-coherence profile above.
     fps_defaults: bool,
+    /// Coalesce compatible constant-buffer gathers without increasing
+    /// their command count, transferred bytes or scratch footprint.
+    pack_gathers: bool,
     /// 1-descriptor shader-visible fallback heaps bound when a command list
     /// omits a view or sampler heap while using directly-indexed root signatures.
     fallback_view: OnceLock<Option<ID3D12DescriptorHeap>>,
@@ -1214,8 +1217,13 @@ fn create() -> windows::core::Result<Host> {
         let fps_defaults = crate::memory_policy::fps_defaults(
             compact_detected, std::env::var("VICTORY_RTX30_FPS").ok().as_deref(),
         );
+        let pack_gathers = !software && crate::memory_policy::gather_packing(
+            compact_detected, std::env::var("VICTORY_CARD_STEPS_PACK").ok().as_deref(),
+        );
         tracing::info!(enabled = fps_defaults, detected = compact_detected,
             "8 GiB Ampere FPS experiment: ordered submission planning and compact texture pools (off by default; VICTORY_RTX30_FPS=1 opts in)");
+        tracing::info!(enabled = pack_gathers, detected = compact_detected,
+            "constant-buffer GPU gather packing (VICTORY_CARD_STEPS_PACK=0 disables)");
         if compact_memory {
             tracing::info!("8 GiB RTX 30 memory profile: bounded local caches, coherent submission copies and GPU readback (VICTORY_RTX30_8GB=0 disables)");
         }
@@ -1238,6 +1246,7 @@ fn create() -> windows::core::Result<Host> {
             software,
             compact_memory,
             fps_defaults,
+            pack_gathers,
             fallback_view: OnceLock::new(),
             fallback_sampler: OnceLock::new(),
             relay_copying: OnceLock::new(),

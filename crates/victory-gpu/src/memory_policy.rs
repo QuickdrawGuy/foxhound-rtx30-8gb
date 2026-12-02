@@ -90,6 +90,16 @@ pub(crate) fn fps_defaults(detected: bool, requested: Option<&str>) -> bool {
     detected && requested.map(str::trim) == Some("1")
 }
 
+/// Gather packing changes only copies within one already-approved GPU
+/// dependency level. Keep it independent of the earlier FPS experiment.
+pub(crate) fn gather_packing(detected: bool, requested: Option<&str>) -> bool {
+    match requested.map(str::trim) {
+        None => detected,
+        Some("1") => true,
+        _ => false,
+    }
+}
+
 pub(crate) fn texture_block_mb(compact: bool, requested: Option<&str>) -> u64 {
     requested
         .and_then(|value| value.trim().parse::<u64>().ok())
@@ -124,6 +134,16 @@ pub(crate) fn try_reserve(counter: &AtomicU64, bytes: u64, limit: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gather_packing_has_an_independent_override() {
+        assert!(gather_packing(true, None));
+        assert!(!gather_packing(false, None));
+        assert!(!gather_packing(true, Some("0")));
+        assert!(!gather_packing(true, Some("invalid")));
+        assert!(gather_packing(false, Some(" 1 ")));
+        assert!(!fps_defaults(true, None));
+    }
 
     #[test]
     fn fps_defaults_are_scoped_and_independent_of_experimental_mirrors() {
