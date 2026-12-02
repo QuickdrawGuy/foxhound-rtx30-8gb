@@ -253,6 +253,63 @@ default/all features and test targets under `-D warnings`; the Windows x64
 release runtime linked successfully. This is protocol and persistence
 testing, not execution of D3D12 or proof of an RTX FPS improvement.
 
+## FPS pass after the pre-cache repair
+
+The supplied post-warm-up logs show 83,559 successful host-pipeline builds,
+22 refusals and no compiler-worker crashes. The failed overall status is
+the strict partial-completion check; successful builds were retained.
+The busy gameplay samples have a median 8.7 FPS with no pipelines being made
+in those samples. The median submission-thread wait for GPU work is about
+89 ms per frame, largely before reads of title memory. This is a CPU fence
+wait, not a per-shader GPU timer. The log also shows roughly 0.9 GiB free
+inside 64 MiB texture blocks while textures fall back to shared memory.
+
+Two defaults now apply to the actual selected hardware adapter when it is
+an 8 GiB GeForce RTX 30 card (software and nonmatching adapters keep their
+previous defaults):
+
+- **Order-aware read-only transfers.** A fill ahead of a placed copy is
+  allowed to stay ahead, rather than refusing the whole submission for a
+  conflict that is behind it. When a later list depends on the placed copy,
+  the existing list-boundary split keeps it behind that copy. Real conflicts
+  still wait. GPU copies that modify a placed copy's source/destination
+  remain refused, even when ahead: CPU preparation may capture those bytes
+  before the GPU copy has run. Remaining CPU readers of deferred destinations
+  and refreshes of different GPU mirrors over those bytes are also checked
+  after GPU fills have been removed from the CPU steps.
+- **Packed 16 MiB texture heaps.** Existing GPU texture blocks are filled
+  from the fullest block with an aligned fit; smaller blocks can drain and
+  return whole. Staging and shared-memory pools retain their existing default
+  placement policies. Allocation budgets, quarantine and resource lifetimes
+  are unchanged; live textures are not relocated.
+
+These defaults do not enable `VICTORY_PLACED_READS`, change mirrors, suppress
+GPU readback or change shader translation. The shader/pipeline cache
+fingerprint and paths are unchanged. Keep the existing cache; another full
+warm-up is not required to test these changes.
+
+| Setting | Effect |
+| --- | --- |
+| `VICTORY_RTX30_FPS=0` | Disable the new hardware-selected defaults |
+| `VICTORY_PLACED_ORDER=0` | Restore conservative submission ordering checks |
+| `VICTORY_TEXTURE_BLOCK_MB=64` | Restore the previous GPU texture block size |
+| `VICTORY_POOL_PACK=0` | Restore first-fit block selection |
+
+Explicit overrides take precedence. The automatic session log records these
+settings. At device startup it reports the adapter match and whether the new
+defaults are enabled. During gameplay, `ordered GPU transfer planning per
+frame` reports actual read-only prefix plans and list-boundary splits; the
+existing pool line reports actual block size and placement policy. Compare
+the same scene against the supplied baseline, including refusal counts,
+frame times, texture fragmentation and rendering correctness.
+
+Validation: 38 native CPU tests run the production planning, allocation and
+policy code, including 20,000 randomized fill/placed-copy sequences compared
+with sequential execution and the existing 4,000 dependency-order sequences.
+The GPU backend is not exercised by these tests. Windows workspace Clippy
+checks and the linked release build are recorded separately. An RTX 3070
+FPS improvement is not established until the updated runner is tested there.
+
 The architecture and budget rules follow Microsoft's
 [D3D12 resource heap model](https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html)
 and [DXGI memory budget contract](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ns-dxgi1_4-dxgi_query_video_memory_info).
