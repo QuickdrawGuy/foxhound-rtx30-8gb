@@ -109,20 +109,27 @@ pub(super) enum Waits {
     Yes,
 }
 
-/// Whether a step of `runs` reads one of `ranges` on the CPU.
-pub(super) fn read_by(runs: &[&HostList], mut ranges: Vec<(usize, usize)>) -> bool {
+/// The first step of `runs` reading one of `ranges` on the CPU: kind,
+/// address and bytes. Its presence is the same wait predicate as before;
+/// the metadata lets normal session logs identify an indirect placed-copy
+/// dependency instead of reporting an unnamed zero-length read.
+pub(super) fn read_by(runs: &[&HostList], mut ranges: Vec<(usize, usize)>) -> Option<(&'static str, usize, usize)> {
     join_ranges(&mut ranges, []);
-    runs.iter().any(|list| {
-        list.deferred().copies.iter().any(|step| match step {
-            &Step::Copy(_, src, len) | &Step::Fill(_, src, len, _) => touches(&ranges, src, src + len),
+    runs.iter().find_map(|list| {
+        list.deferred().copies.iter().find_map(|step| {
+            let (kind, at, end) = match step {
+            &Step::Copy(_, src, len) => ("a buffer copy reading a placed destination", src, src + len),
+            &Step::Fill(_, src, len, _) => ("a fill reading a placed destination", src, src + len),
             Step::Texture(staging) => {
                 let (at, len) = staging.memory();
-                touches(&ranges, at, at + len)
+                ("a texture reading a placed destination", at, at + len)
             }
-            &Step::Plane((at, len), _) => touches(&ranges, at, at.saturating_add(len)),
-            Step::Host(_, (from, to)) => touches(&ranges, *from, *to),
-            Step::Placed(p) => p.from.is_some() && touches(&ranges, p.src, p.src + p.len),
-            _ => false,
+            &Step::Plane((at, len), _) => ("a movie plane reading a placed destination", at, at.saturating_add(len)),
+            Step::Host(_, (from, to)) => ("a host step reading a placed destination", *from, *to),
+            Step::Placed(p) if p.from.is_some() => ("a placed copy reading a placed destination", p.src, p.src + p.len),
+            _ => return None,
+            };
+            touches(&ranges, at, end).then_some((kind, at, end.saturating_sub(at)))
         })
     })
 }

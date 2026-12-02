@@ -79,12 +79,15 @@ pub(crate) fn profile_enabled(detected: bool, requested: Option<&str>) -> bool {
     }
 }
 
-/// Allocation and ordering defaults for the detected 8 GiB Ampere adapter.
+/// Opt-in allocation and ordering experiment for a detected 8 GiB Ampere adapter.
 /// Independent of the experimental split-memory profile: this neither changes
 /// the mirrors nor suppresses GPU writeback. Unknown/nonmatching cards keep
 /// their existing defaults, even if the switch is set to `1`.
 pub(crate) fn fps_defaults(detected: bool, requested: Option<&str>) -> bool {
-    detected && requested.map(str::trim) != Some("0")
+    // The first measured run was slower and never used the ordered fast
+    // path. Keep the existing defaults until an isolated test establishes
+    // a benefit; `1` remains available for controlled comparisons.
+    detected && requested.map(str::trim) == Some("1")
 }
 
 pub(crate) fn texture_block_mb(compact: bool, requested: Option<&str>) -> u64 {
@@ -124,8 +127,9 @@ mod tests {
 
     #[test]
     fn fps_defaults_are_scoped_and_independent_of_experimental_mirrors() {
-        assert!(fps_defaults(true, None));
+        assert!(!fps_defaults(true, None));
         assert!(fps_defaults(true, Some("1")));
+        assert!(!fps_defaults(true, Some("invalid")));
         assert!(!fps_defaults(true, Some(" 0 ")));
         assert!(!fps_defaults(false, None));
         assert!(!fps_defaults(false, Some("1")));

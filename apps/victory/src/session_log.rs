@@ -184,6 +184,7 @@ impl Session {
             "VICTORY_HOST_WAVE",
             "VICTORY_LOG",
             "VICTORY_TIMER_LOG",
+            "VICTORY_WAIT_DETAILS",
             "VICTORY_RELAY",
             "VICTORY_RELAY_COPY",
             "VICTORY_CARD_ALL",

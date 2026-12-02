@@ -264,9 +264,15 @@ in those samples. The median submission-thread wait for GPU work is about
 wait, not a per-shader GPU timer. The log also shows roughly 0.9 GiB free
 inside 64 MiB texture blocks while textures fall back to shared memory.
 
-Two defaults now apply to the actual selected hardware adapter when it is
-an 8 GiB GeForce RTX 30 card (software and nonmatching adapters keep their
-previous defaults):
+The first hardware run of this experiment produced 6.9 FPS median across
+25 busy-scene samples, versus 8.7 across 23 samples in the previous log.
+These were not a controlled paired benchmark. All 186 transfer-counter
+samples reported zero uses of the new prefix/split path; the final texture
+pool still had about 864 MiB free inside occupied blocks. This does not
+establish a performance benefit. The experiment is now **off by default**.
+
+`VICTORY_RTX30_FPS=1` permits the following on a matching selected hardware
+adapter (software and nonmatching adapters retain their previous defaults):
 
 - **Order-aware read-only transfers.** A fill ahead of a placed copy is
   allowed to stay ahead, rather than refusing the whole submission for a
@@ -290,7 +296,8 @@ warm-up is not required to test these changes.
 
 | Setting | Effect |
 | --- | --- |
-| `VICTORY_RTX30_FPS=0` | Disable the new hardware-selected defaults |
+| `VICTORY_RTX30_FPS=1` | Opt into the allocation/ordering experiment on matching hardware |
+| `VICTORY_RTX30_FPS=0` or unset | Retain the previous allocation/ordering defaults |
 | `VICTORY_PLACED_ORDER=0` | Restore conservative submission ordering checks |
 | `VICTORY_TEXTURE_BLOCK_MB=64` | Restore the previous GPU texture block size |
 | `VICTORY_POOL_PACK=0` | Restore first-fit block selection |
@@ -309,6 +316,31 @@ with sequential execution and the existing 4,000 dependency-order sequences.
 The GPU backend is not exercised by these tests. Windows workspace Clippy
 checks and the linked release build are recorded separately. An RTX 3070
 FPS improvement is not established until the updated runner is tested there.
+
+### Detailed waits in normal release logs
+
+Release builds now include the existing first-blocking-read diagnostics:
+the read kind, address, requested byte count, directly overlapping declared
+GPU-write range, number of waits and CPU time spent waiting. A reader of a
+deferred placed-copy destination also reports its actual read kind and range.
+An indirect dependency without a directly overlapping shader-write range
+reports zero for that range, rather than attributing an unrelated next range.
+Shader-level write attribution remains a diagnostics-build feature; these
+records are CPU wait measurements, not GPU shader timings.
+
+The report keeps at most 128 groups per reporting interval, merges excess
+groups into an overflow count and prints only the five longest groups. It
+does not scan game memory, dump bytes, change copy ordering or bypass a wait.
+`VICTORY_WAIT_DETAILS=0` disables the added detail. Successful shader/pipeline
+cache work remains reusable. The next same-scene run should use these baseline
+defaults so that a subsequent change can target the actual blocked range.
+
+Validation for this update: 12 allocation/policy tests, three default-on
+wait-detail cases and a separate opt-out process passed natively. One case
+compares the production reader predicate before and after the metadata change
+over 4,000 generated workloads. Other cases check the 128-group limit,
+preserved counts and an indirect read with no directly overlapping writer.
+This is CPU logic validation, not a GPU performance measurement.
 
 The architecture and budget rules follow Microsoft's
 [D3D12 resource heap model](https://microsoft.github.io/DirectX-Specs/d3d/ResourceHeaps.html)

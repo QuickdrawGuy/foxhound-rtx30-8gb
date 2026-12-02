@@ -1215,7 +1215,7 @@ fn create() -> windows::core::Result<Host> {
             compact_detected, std::env::var("VICTORY_RTX30_FPS").ok().as_deref(),
         );
         tracing::info!(enabled = fps_defaults, detected = compact_detected,
-            "8 GiB Ampere FPS defaults: ordered submission planning and compact texture pools (VICTORY_RTX30_FPS=0 restores prior defaults)");
+            "8 GiB Ampere FPS experiment: ordered submission planning and compact texture pools (off by default; VICTORY_RTX30_FPS=1 opts in)");
         if compact_memory {
             tracing::info!("8 GiB RTX 30 memory profile: bounded local caches, coherent submission copies and GPU readback (VICTORY_RTX30_8GB=0 disables)");
         }
@@ -3747,13 +3747,17 @@ fn fill_is_titles(src: usize, len: usize) -> bool {
 /// Diagnostics: the waits for flights, by what waited, why it was not done
 /// on the card ([`card_steps`]), its bytes, and the declared write it lies
 /// in (start, bytes).
-#[cfg(feature = "diagnostics")]
 type Blamed = (&'static str, &'static str, usize, usize, usize);
+const WAIT_GROUPS: usize = 128;
+const OTHER_WAIT: Blamed = ("other waits (bounded detail groups)", "", 0, 0, 0);
+
+fn wait_details() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_WAIT_DETAILS").is_none_or(|value| value != "0"))
+}
 /// How often and how long, and the address the last one read.
-#[cfg(feature = "diagnostics")]
 static BLAME: Mutex<Option<std::collections::HashMap<Blamed, (u64, u64, usize)>>> = Mutex::new(None);
 /// What the wait that comes next is for, and why not on the card.
-#[cfg(feature = "diagnostics")]
 static BLAMED: Mutex<(Option<(Blamed, usize)>, &'static str)> = Mutex::new((None, ""));
 
 /// Diagnostics: shader writes declared over a megabyte or more: the range
@@ -3787,18 +3791,22 @@ pub(crate) fn wide_write(address: u64, len: u64, pipeline: usize) {
     e.0 += 1;
 }
 
-#[cfg(feature = "diagnostics")]
 fn blame(kind: &'static str, written: &[(usize, usize)], at: usize, len: usize) {
+    if !wait_details() { return; }
     let i = written.partition_point(|r| r.1 <= at);
-    let (from, to) = written.get(i).copied().unwrap_or((0, 0));
+    // A reader of a placed-copy destination may be waiting for the copy's
+    // source, rather than a direct overlapping shader write. Do not label
+    // an unrelated next range as its writer in that case.
+    let (from, to) = written.get(i).copied()
+        .filter(|&(from, _)| from < at.saturating_add(len)).unwrap_or((0, 0));
     let mut blamed = BLAMED.lock().unwrap_or_else(|e| e.into_inner());
     let why = blamed.1;
     blamed.0 = Some(((kind, why, len, from, to - from), at));
 }
 
 /// Why [`card_steps`] left the submission to the wait that comes next.
-#[cfg(feature = "diagnostics")]
 fn refused(why: &'static str) {
+    if !wait_details() { return; }
     *BLAMED.lock().unwrap_or_else(|e| e.into_inner()) = (None, why);
 }
 
@@ -3814,10 +3822,10 @@ fn blame_stale(stale: &[(std::sync::Arc<crate::shadow::Shadow>, usize, usize)]) 
 
 /// The wait for what [`blame`] last named, or a wait of another reason than
 /// title memory read, took `us`.
-#[cfg(feature = "diagnostics")]
 fn blamed(why: usize, us: u64) {
     let (named, refused) = std::mem::take(&mut *BLAMED.lock().unwrap_or_else(|e| e.into_inner()));
-    let (key, at) = match (why, named) {
+    if !wait_details() { return; }
+    let (mut key, mut at) = match (why, named) {
         (WHY_READ | WHY_STALE, Some(named)) => named,
         (WHY_READ, None) => (("a host copy of what a copy done on the card wrote", refused, 0, 0, 0), 0),
         _ => {
@@ -3834,15 +3842,23 @@ fn blamed(why: usize, us: u64) {
         }
     };
     let mut all = BLAME.lock().unwrap_or_else(|e| e.into_inner());
-    let e = all.get_or_insert_with(Default::default).entry(key).or_default();
+    let all = all.get_or_insert_with(Default::default);
+    if all.len() >= WAIT_GROUPS - 1 && !all.contains_key(&key) {
+        key = OTHER_WAIT;
+        at = 0;
+    }
+    let e = all.entry(key).or_default();
     *e = (e.0 + 1, e.1 + us, at);
 }
 
 /// For the frame-rate line: the five that waited longest.
-#[cfg(feature = "diagnostics")]
 fn log_blame(frames: f64) {
     let all = BLAME.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    #[cfg(feature = "diagnostics")]
     let wide = WIDE_WRITES.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    #[cfg(not(feature = "diagnostics"))]
+    let wide: std::collections::HashMap<(usize, usize, usize), (u64, String)> = Default::default();
+    if !wait_details() { return; }
     let mut all: Vec<_> = all.into_iter().collect();
     all.sort_unstable_by_key(|(_, (_, us, _))| std::cmp::Reverse(*us));
     for ((kind, why, len, from, size), (n, us, at)) in all.into_iter().take(5) {
@@ -3862,7 +3878,7 @@ fn log_blame(frames: f64) {
              over {from:#x}+{size:#x} (declared per frame over a megabyte or more there, by shader: {}){}{why}",
             us as f64 / 1e3 / frames,
             n as f64 / frames,
-            passes.join(", "),
+            if passes.is_empty() { "not collected".into() } else { passes.join(", ") },
             match (why.is_empty(), kind) {
                 (true, _) => "",
                 (_, "title memory changed under shader writes") => "; not put in under them: ",
@@ -3899,7 +3915,6 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                     if let Some(_read) = copy_blocked(written, dst, src, len) {
                         if count {
                             LATE_STATS[15].fetch_add(1, Ordering::Relaxed);
-                            #[cfg(feature = "diagnostics")]
                             if _read {
                                 blame("a buffer copy's source", written, src, len);
                             } else {
@@ -3913,7 +3928,6 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                     if read_blocked(written, src, len) {
                         if count {
                             LATE_STATS[16].fetch_add(1, Ordering::Relaxed);
-                            #[cfg(feature = "diagnostics")]
                             blame("a fill of upload memory", written, src, len);
                         }
                         return Some(WHY_READ);
@@ -3924,7 +3938,6 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                     if touches(written, at, at + len) {
                         if count {
                             LATE_STATS[17].fetch_add(1, Ordering::Relaxed);
-                            #[cfg(feature = "diagnostics")]
                             blame("a texture", written, at, len);
                         }
                         return Some(WHY_READ);
@@ -3934,7 +3947,6 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                     if touches(written, at, at.saturating_add(len)) {
                         if count {
                             LATE_STATS[17].fetch_add(1, Ordering::Relaxed);
-                            #[cfg(feature = "diagnostics")]
                             blame("a movie plane", written, at, len);
                         }
                         return Some(WHY_READ);
@@ -3947,7 +3959,6 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
                     place::Waits::Yes => {
                         if count {
                             LATE_STATS[15].fetch_add(1, Ordering::Relaxed);
-                            #[cfg(feature = "diagnostics")]
                             blame("a buffer copy at its place", written, p.src, p.len);
                         }
                         return Some(WHY_READ);
@@ -3957,7 +3968,13 @@ fn blocked_by(written: &[(usize, usize)], runs: &[&HostList], count: bool) -> Op
             }
         }
     }
-    (!placed.is_empty() && place::read_by(runs, placed)).then_some(WHY_READ)
+    if !placed.is_empty()
+        && let Some((kind, at, len)) = place::read_by(runs, placed)
+    {
+        if count { blame(kind, written, at, len); }
+        return Some(WHY_READ);
+    }
+    None
 }
 
 /// With flights in the air, after the submission's write-watch asking:
@@ -4350,7 +4367,6 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     LATE_STATS[12].fetch_add(us, Ordering::Relaxed);
     LATE_WAITED[why.min(10)].fetch_add(us, Ordering::Relaxed);
     SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
-    #[cfg(feature = "diagnostics")]
     blamed(why, us);
 }
 
@@ -4671,7 +4687,6 @@ fn late_line(frames: f64) {
     card_steps::log(frames);
     crate::port::log(frames);
     crate::picked::log(frames);
-    #[cfg(feature = "diagnostics")]
     log_blame(frames);
     if late_exact() {
         let [pages, runs, bytes] = crate::shadow::merged_stats().map(|n| n as f64 / frames);
