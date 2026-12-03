@@ -374,9 +374,9 @@ are restored. A formerly accepted plan therefore cannot overflow the 4 MiB
 gather buffer because of this change. The additional layout calculation is
 CPU work; lower command counts are not a measured FPS gain.
 
-`VICTORY_CARD_STEPS_PACK` is independent of `VICTORY_RTX30_FPS`: unset enables
-it on the detected 8 GiB RTX 30 hardware adapter, `0` disables it, and `1`
-opts in on other hardware. Software adapters keep it disabled. Startup logs
+`VICTORY_CARD_STEPS_PACK` is independent of `VICTORY_RTX30_FPS`: unset or `0`
+keeps it disabled, and `1` opts in. Submitted A/B gameplay logs selected no
+packed layouts, so its extra CPU work is no longer automatic. Software adapters keep it disabled. Startup logs
 report the effective selection. `GPU gather layout per frame` reports packed
 layouts and copy counts, transferred KiB and buffer footprint before/after;
 only successfully recorded plans are counted. Existing shader/pipeline
