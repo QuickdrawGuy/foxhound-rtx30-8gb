@@ -164,7 +164,7 @@ fn snapshot(phase: &str) {
 impl Session {
     pub(crate) fn started(&self) {
         logging::record(format_args!(
-            "session started: command={} version={} os={} arch={} exe={:?} cwd={:?}",
+            "session started: changeset=prison-cpu-memory-v1 command={} version={} os={} arch={} exe={:?} cwd={:?}",
             self.kind,
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
@@ -173,6 +173,10 @@ impl Session {
             std::env::current_dir().ok()
         ));
         for key in [
+            "VICTORY_CARD_AWAKE",
+            "VICTORY_TITLE_PRIORITY_MAX",
+            "VICTORY_FRAMEGEN",
+            "VICTORY_SPLIT_SUBMIT",
             "VICTORY_PIPELINE_BOOK",
             "VICTORY_RUNNER_PROFILE",
             "VICTORY_RTX30_8GB",

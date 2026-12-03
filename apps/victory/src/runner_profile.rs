@@ -1,4 +1,4 @@
-//! Defaults normally supplied by Foxhound's launcher, also used by XSEmu source runners.
+//! Defaults shared by this fork's launcher and XSEmu source runners.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 // Keep the runtime/shader switches in sync with Settings.Base in Launcher.cs.
@@ -12,7 +12,9 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("VICTORY_CARD_REHASH_RUNS", "1"),
     ("VICTORY_JOIN_COPIES", "1"),
     ("VICTORY_CARD_STEPS", "2"),
-    ("VICTORY_CARD_AWAKE", "1"),
+    // Darner's play profile leaves the artificial GPU workload off after
+    // measured slowdowns. It is not needed for correct rendering.
+    ("VICTORY_CARD_AWAKE", "0"),
     ("VICTORY_CARD_BUFFERS_MIN_KB", "64"),
     ("VICTORY_INDIRECT_WINDOW", "1"),
     ("VICTORY_INDIRECT_BATCH", "2"),
@@ -47,6 +49,8 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("VICTORY_SYNC_FINE", "1"),
     ("VICTORY_HEAP_SYNC_AT_SUBMIT", "1"),
     ("VICTORY_HELPER_PRIORITY", "1"),
+    ("VICTORY_TITLE_PRIORITY_MAX", "0"),
+    ("VICTORY_FRAMEGEN", "0"),
     ("VICTORY_AMBIENT", "0.8"),
     ("VICTORY_AMBIENT_AIR", "1.5"),
     ("VICTORY_AMBIENT_SPECULAR", "1"),
@@ -90,7 +94,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn source_runner_matches_the_upstream_launcher_profile() {
+    fn source_runner_matches_the_fork_launcher_profile() {
         let launcher = include_str!("../../../launcher/Launcher.cs");
         let base = launcher
             .split("static readonly string[] Base = {")
@@ -141,6 +145,9 @@ mod tests {
         let defaults = missing_defaults(None, |_| false);
         assert!(defaults.contains(&("VICTORY_PIPELINE_BOOK", "1")));
         assert!(defaults.contains(&("VICTORY_HOST_WAVE", "32")));
+        assert!(defaults.contains(&("VICTORY_CARD_AWAKE", "0")));
+        assert!(defaults.contains(&("VICTORY_TITLE_PRIORITY_MAX", "0")));
+        assert!(defaults.contains(&("VICTORY_FRAMEGEN", "0")));
         assert!(!defaults.iter().any(|(key, _)| *key == "VICTORY_RTX30_8GB"));
     }
 

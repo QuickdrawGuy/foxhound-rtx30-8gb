@@ -89,7 +89,17 @@ unsafe impl Sync for Host {}
 /// releases reach the host at once, from its own threads, while the host
 /// runs a submission: freeing there is a GPU page fault on the freed
 /// texture (a device hang).
-static RETIRED: Mutex<std::collections::VecDeque<(u64, Retired)>> = Mutex::new(std::collections::VecDeque::new());
+const RETIRED_SHARDS: usize = 16;
+static RETIRED: [Mutex<crate::retirement::RetirementQueue<Retired>>; RETIRED_SHARDS] =
+    [const { Mutex::new(crate::retirement::RetirementQueue::new()) }; RETIRED_SHARDS];
+
+fn retired_shard() -> &'static Mutex<crate::retirement::RetirementQueue<Retired>> {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        static INDEX: usize = NEXT.fetch_add(1, Ordering::Relaxed) % RETIRED_SHARDS;
+    }
+    &RETIRED[INDEX.with(|index| *index)]
+}
 /// Submissions started and finished (waited for).
 static STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FINISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -494,7 +504,7 @@ pub(crate) fn retire<T: 'static>(object: T) {
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED
+    retired_shard()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push_back((started, Retired::Any(Box::new(object))));
@@ -510,10 +520,10 @@ pub(crate) fn retire_resource(object: ID3D12Resource) {
         return;
     }
     RETIREMENTS[1].fetch_add(1, Ordering::Relaxed);
-    RETIRED.lock().unwrap_or_else(|e| e.into_inner()).push_back((started, Retired::Resource(object)));
+    retired_shard().lock().unwrap_or_else(|e| e.into_inner()).push_back((started, Retired::Resource(object)));
 }
 
-/// Batched [`retire_resource`]: acquires `RETIRED` once for the whole batch.
+/// Batched [`retire_resource`]: acquires its shard once for the whole batch.
 pub(crate) fn retire_resources(mut objects: Vec<ID3D12Resource>) {
     if objects.is_empty() {
         return;
@@ -526,7 +536,7 @@ pub(crate) fn retire_resources(mut objects: Vec<ID3D12Resource>) {
         return;
     }
     RETIREMENTS[1].fetch_add(objects.len() as u64, Ordering::Relaxed);
-    let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
+    let mut retired = retired_shard().lock().unwrap_or_else(|e| e.into_inner());
     retired.reserve(objects.len());
     for object in objects.drain(..) {
         retired.push_back((started, Retired::Resource(object)));
@@ -548,18 +558,13 @@ fn bury_lag() -> u64 {
 }
 
 /// Drops what waited for submissions up to `finished` ([`bury_lag`]). The
-/// numbers come in order, but for threads that overtake each other: one of
-/// those is dropped a little later than it could be.
+/// numbers can arrive out of order when releasing threads overtake each
+/// other. Select all eligible objects, retaining the same fence and lag.
 fn bury(finished: u64) {
-    let finished = finished.saturating_sub(bury_lag());
-    let done: Vec<(u64, Retired)> = {
-        let mut retired = RETIRED.lock().unwrap_or_else(|e| e.into_inner());
-        let n = retired.iter().take_while(|(at, _)| *at <= finished).count();
-        if n == 0 {
-            return;
-        }
-        retired.drain(..n).collect()
-    };
+    let done = crate::retirement::take_ready(&RETIRED, finished, bury_lag());
+    if done.is_empty() {
+        return;
+    }
     // Dropped by a thread of their own (`VICTORY_BURY_ASIDE=0`: here, as
     // before). The caller is the thread that lands flights and tells the
     // title the card is done: in run opt2-tl's timeline its stage "read-backs,
@@ -1223,7 +1228,7 @@ fn create() -> windows::core::Result<Host> {
         tracing::info!(enabled = fps_defaults, detected = compact_detected,
             "8 GiB Ampere FPS experiment: ordered submission planning and compact texture pools (off by default; VICTORY_RTX30_FPS=1 opts in)");
         tracing::info!(enabled = pack_gathers, detected = compact_detected,
-            "constant-buffer GPU gather packing (VICTORY_CARD_STEPS_PACK=0 disables)");
+            "constant-buffer GPU gather packing (opt-in: VICTORY_CARD_STEPS_PACK=1)");
         if compact_memory {
             tracing::info!("8 GiB RTX 30 memory profile: bounded local caches, coherent submission copies and GPU readback (VICTORY_RTX30_8GB=0 disables)");
         }

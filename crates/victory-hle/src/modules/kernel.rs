@@ -428,8 +428,17 @@ fn title_priority(asked: i32) -> i32 {
 /// [`title_priority`].
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
     static AS_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static MAXIMUM: std::sync::OnceLock<Option<i32>> = std::sync::OnceLock::new();
     let as_set = *AS_SET.get_or_init(|| std::env::var_os("VICTORY_TITLE_PRIORITIES").is_some_and(|v| v == "0"));
     let priority = if as_set { priority } else { title_priority(priority) };
+    let maximum = *MAXIMUM.get_or_init(|| {
+        let maximum = crate::thread_policy::maximum(std::env::var("VICTORY_TITLE_PRIORITY_MAX").ok().as_deref());
+        if let Some(maximum) = maximum {
+            tracing::info!(maximum, "title job priorities capped below render helpers; time-critical audio kept (VICTORY_TITLE_PRIORITY_MAX)");
+        }
+        maximum
+    });
+    let priority = crate::thread_policy::capped(priority, maximum);
     // SAFETY: the title passes a thread handle.
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
