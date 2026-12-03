@@ -92,12 +92,10 @@ pub(crate) fn fps_defaults(detected: bool, requested: Option<&str>) -> bool {
 
 /// Gather packing changes only copies within one already-approved GPU
 /// dependency level. Keep it independent of the earlier FPS experiment.
-pub(crate) fn gather_packing(detected: bool, requested: Option<&str>) -> bool {
-    match requested.map(str::trim) {
-        None => detected,
-        Some("1") => true,
-        _ => false,
-    }
+pub(crate) fn gather_packing(_detected: bool, requested: Option<&str>) -> bool {
+    // Every submitted A/B gameplay log selected the original layout. Avoid
+    // calculating a second layout on the submitting thread without savings.
+    requested.map(str::trim) == Some("1")
 }
 
 pub(crate) fn texture_block_mb(compact: bool, requested: Option<&str>) -> u64 {
@@ -137,7 +135,7 @@ mod tests {
 
     #[test]
     fn gather_packing_has_an_independent_override() {
-        assert!(gather_packing(true, None));
+        assert!(!gather_packing(true, None));
         assert!(!gather_packing(false, None));
         assert!(!gather_packing(true, Some("0")));
         assert!(!gather_packing(true, Some("invalid")));
