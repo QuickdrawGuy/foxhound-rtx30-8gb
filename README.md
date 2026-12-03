@@ -23,13 +23,39 @@ Normal release logs now include bounded details of the reads that force GPU
 waits. The shader translator and its cache fingerprint are unchanged, so
 existing pre-cache work can be retained. See the [measurements and controls](docs/rtx30-8gb.md#fps-pass-after-the-pre-cache-repair).
 
-Constant-buffer GPU gather packing is enabled separately on matching 8 GiB
-RTX 30 adapters. It combines compatible reads only when this reduces GPU
+Constant-buffer GPU gather packing is now opt-in (`VICTORY_CARD_STEPS_PACK=1`)
+after the submitted gameplay logs showed zero layouts accepted and no copy
+savings. It combines compatible reads only when this reduces GPU
 copy commands without increasing transferred bytes or scratch-buffer space.
 It retains the existing ordering, ownership and wait checks. The run log's
 `GPU gather layout per frame` line reports before/after copy counts and bytes;
-`VICTORY_CARD_STEPS_PACK=0` restores the previous layout. This targets measured
+The default uses the previous layout without computing a second candidate. This targets measured
 copy overhead; an in-game FPS improvement has not yet been established.
+
+## Prison-sequence CPU/memory pass
+
+This pass targets 20-25 **rendered** FPS on an RTX 3070 8 GiB, with frame
+generation off. That is a hardware test target, not a measured result.
+
+- Stop the artificial GPU keep-awake compute workload by default.
+- Retire completed GPU resources from 16 queues even when releases arrive
+  out of order. Completion fences and the existing safety lag are retained;
+  fence-zero resources also wait for the full lag.
+- Cap ordinary title jobs at normal priority so they do not outrank render
+  helpers. Time-critical audio and Windows background-mode controls remain
+  available. `VICTORY_TITLE_PRIORITY_MAX=off` disables the cap.
+- Leave gather packing opt-in after the submitted runs selected only the
+  original layout.
+
+The retirement and priority policies are adapted from
+[Darner f1fa790](https://github.com/tyr0nsur/Darner/tree/f1fa7900355b82ae89c3f1ed92cfc2a83571dd9c).
+Its newer graphics-heap aliasing, sparse mappings and shader changes are not
+part of this pass. The submitted Darner comparison reported skin/texture
+flicker, so this pass retains this fork's existing rendering/coherence path.
+The log identifies it as `changeset=prison-cpu-memory-v1` and records the new
+settings. There are no driver, registry or system-wide frame-generation changes.
+Translator inputs and existing shader/pipeline cache formats are unchanged;
+no shader warm-up is required solely for this update.
 
 ## Add this source build to XSEmu
 
