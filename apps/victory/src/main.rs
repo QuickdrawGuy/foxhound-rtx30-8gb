@@ -13,6 +13,8 @@ mod run;
 mod session_log;
 #[cfg(windows)]
 mod runner_profile;
+#[cfg(any(windows, test))]
+mod source_dlss;
 mod shader;
 mod translate;
 #[cfg(windows)]

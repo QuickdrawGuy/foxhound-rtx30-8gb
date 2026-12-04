@@ -2,7 +2,7 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 // Keep the runtime/shader switches in sync with Settings.Base in Launcher.cs.
-// Display mode, resolution, DLSS and frame generation remain explicit choices.
+// Generic XSEmu Series S display defaults are handled by source_dlss at run time.
 const DEFAULTS: &[(&str, &str)] = &[
     ("VICTORY_THIN", "1"),
     ("VICTORY_JOIN_PARTS", "8"),

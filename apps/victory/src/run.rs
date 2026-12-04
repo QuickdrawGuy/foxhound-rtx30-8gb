@@ -120,12 +120,19 @@ pub fn run(
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
     let cfg = victory_core::Config::load()?;
+    crate::source_dlss::apply(matches!(console, Console::SeriesS));
     // DLSS and frame generation (`VICTORY_DLSS`, `VICTORY_FRAMEGEN`): Streamline
     // is loaded before anything of the title or the host GPU, and fails soft;
     // only if it offers one of them does the title render through its
     // FidelityFX path, which DLSS takes over (`native_1440p::prepare_upscaler`).
     let asked = victory_hle::streamline::Asked::from_env().map_err(anyhow::Error::msg)?;
     let available = victory_hle::streamline::init(&asked);
+    victory_core::logging::record(format_args!(
+        "render configuration after SDK initialization: console={} dlss_requested={} dlss_available={} mode={} framegen_available={} fsr_framegen_available={} present_hook_requested={}",
+        match console { Console::SeriesS => "series-s", Console::SeriesX => "series-x" },
+        asked.dlss, available.dlss, asked.mode.name(), available.framegen,
+        available.fsr_framegen, asked.present_hook
+    ));
     // `VICTORY_FSR_PATH=1`: the title's FidelityFX path at VICTORY_DLSS_MODE's
     // scale with its own FidelityFX upscaling (no Streamline): DLSS's
     // comparison, and on Series X what that path alone looks like.
@@ -194,10 +201,14 @@ pub fn run(
         match native_1440p::prepare_upscaler(&mut prepared, mode) {
             Ok(()) => {
                 println!("display        the title's output, scene at {} of it through its FidelityFX path ({})", mode.scale(), mode.name());
+                victory_core::logging::record(format_args!(
+                    "title upscaling path prepared: mode={} scale={}", mode.name(), mode.scale()
+                ));
                 cfg.cache_subdir(&format!("images/upscaler-{}", mode.name()))?
             }
             Err(e) => {
                 println!("upscaling      the title's FidelityFX path was not patched in: {e:#}");
+                victory_core::logging::record(format_args!("title upscaling path could not be prepared: {e:#}"));
                 cfg.cache_subdir("images")?
             }
         }

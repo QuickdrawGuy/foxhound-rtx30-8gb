@@ -164,7 +164,7 @@ fn snapshot(phase: &str) {
 impl Session {
     pub(crate) fn started(&self) {
         logging::record(format_args!(
-            "session started: changeset=prison-cpu-memory-v1 command={} version={} os={} arch={} exe={:?} cwd={:?}",
+            "session started: changeset=xsemu-dlss-v1 command={} version={} os={} arch={} exe={:?} cwd={:?}",
             self.kind,
             env!("CARGO_PKG_VERSION"),
             std::env::consts::OS,
