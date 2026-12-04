@@ -52,10 +52,36 @@ The retirement and priority policies are adapted from
 Its newer graphics-heap aliasing, sparse mappings and shader changes are not
 part of this pass. The submitted Darner comparison reported skin/texture
 flicker, so this pass retains this fork's existing rendering/coherence path.
-The log identifies it as `changeset=prison-cpu-memory-v1` and records the new
-settings. There are no driver, registry or system-wide frame-generation changes.
+That pass used `changeset=prison-cpu-memory-v1` in its logs. There are no
+driver, registry or system-wide frame-generation changes.
 Translator inputs and existing shader/pipeline cache formats are unchanged;
 no shader warm-up is required solely for this update.
+
+## XSEmu DLSS display defaults
+
+XSEmu's generic importer does not supply the desktop launcher's DLSS settings or
+SDK directory. This update supplies display defaults for that launch path.
+The 20-25 FPS target remains unverified.
+
+Series S runs from XSEmu's `runners/custom-*/bin` layout now request DLSS
+Performance when a complete NVIDIA SDK is installed. The runtime first checks
+the custom runner's own `nvidia-sdk/Streamline/bin/x64` folder, then the installed
+Darner runner's same folder. An explicit `VICTORY_STREAMLINE_DIR` takes priority.
+No download or change to Darner's files is performed; Streamline's existing
+signature check still runs before loading the interposer.
+
+DLSS-only presents use the existing Streamline proxy path for its bookkeeping.
+Streamline needs its common plugin to observe presents for resource retirement.
+This update requests the proxy; whether it works on the target PC is a Windows
+runtime check, not established by compilation. Frame generation stays off by
+default. Darner's reduced-texture and experimental heap policies are not enabled.
+
+`VICTORY_DLSS=0` disables automatic DLSS. Explicit mode, SDK and present-hook
+settings are preserved; `VICTORY_RUNNER_PROFILE=0` disables the defaults.
+Desktop launcher runs, Series X, shader warm-up and other runners are unaffected.
+The new log marker is `changeset=xsemu-dlss-v1`; the runtime records requested and
+available upscaling features and whether the title's upscaling path was prepared.
+Existing shader translations and pipeline recordings remain reusable.
 
 ## Add this source build to XSEmu
 
@@ -75,7 +101,8 @@ This runtime supplies the normal upstream launcher switches even when XSEmu
 starts `victory.exe` directly, including pipeline recording. Explicit environment
 settings take precedence; `VICTORY_RUNNER_PROFILE=0` disables these launch defaults
 for comparison. Shader-only commands default to NVIDIA's 32-lane wave size, as
-the upstream launcher does. Display, DLSS and frame generation stay explicit.
+the upstream launcher does. Series S display defaults are described above;
+explicit environment settings take precedence.
 
 The experimental memory profile requires the opt-in described above. The custom runner
 has its own cache and save-data directory; XSEmu writes the path configuration.
