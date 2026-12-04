@@ -11,6 +11,47 @@ policy is now opt-in through `VICTORY_RTX30_8GB=1`, or `=auto` for matching
 hardware only. The individual causes have not been measured. This change
 does not establish improved FPS or fully revert the global fixes below.
 
+## XSEmu DLSS comparison and display integration
+
+The generic source importer does not supply the desktop launcher's DLSS
+settings or NVIDIA SDK path. A comparison with a curated runner therefore
+needs matching render settings as well as engine code. This integration
+addresses the source runner's display setup; it does not establish a
+controlled performance comparison with Darner.
+
+Streamline's manual integration also needs its common plugin to observe
+presents for bookkeeping and deferred resource retirement. NVIDIA recommends
+upgrading the presentation interface immediately after creation; see the
+[manual-hooking guide](https://github.com/NVIDIA-RTX/Streamline/blob/main/docs/ProgrammingGuideManualHooking.md).
+
+The `xsemu-dlss-v1` update adds a display-default path only for `run` on
+Series S in XSEmu's `runners/custom-*/bin` layout. It checks a complete
+installed SDK in the runner's own `nvidia-sdk/Streamline/bin/x64`, then
+the sibling `darner` runner. A configured `VICTORY_STREAMLINE_DIR` is
+authoritative and is never replaced by another installation. All four
+required DLSS/common/interposer files must be present for automatic selection.
+The existing Streamline signature and feature checks remain in place.
+
+With no explicit DLSS choice, that path requests DLSS Performance. Explicit
+DLSS off, the title's FidelityFX choice, mode and present-hook overrides
+are preserved. The SDK is reused in place; no files are downloaded or
+written there. A borrowed SDK requires keeping its Darner installation.
+An unavailable/incomplete SDK leaves the previous rendering path in place.
+
+`VICTORY_STREAMLINE_PRESENT=1` requests the existing proxy swap-chain path
+so DLSS's common plugin sees presents and can retire resources. The proxy
+retains its existing warning and fallback on upgrade failure and does not
+replace frame generation's swap chain. The runtime logs requested/available
+features, successful title-upscaler preparation and preparation errors.
+Actual proxy activation and DLSS evaluations must be checked in a Windows log.
+
+Frame generation remains off by default, and no driver or registry setting
+changes. This does not port Darner's half-texture policy, heap aliases,
+sparse mappings or shader changes. Translator fingerprint inputs, shader
+cache formats and pipeline recording formats are unchanged. No new shader
+warm-up is required solely because of these application-level defaults.
+The target of 20-25 rendered FPS and visual stability still require a game run.
+
 ## The memory model
 
 Foxhound already bridges console memory to a PC with separate RAM and
